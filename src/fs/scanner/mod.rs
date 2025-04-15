@@ -32,7 +32,7 @@ pub use opts::FsScannerOpts;
 
 #[derive(Debug)]
 pub struct FsScanOutput {
-    pub root: DirectoryNode,
+    pub root: FsDirectoryNode,
     pub stats: FsScanStats,
 }
 
@@ -130,7 +130,7 @@ impl FsScanner {
         // Use Mutex for collecting results; alternatives like concurrent collections exist but Mutex is simpler here.
         let results: Arc<Mutex<Vec<FsNode>>> = Arc::new(Mutex::new(Vec::new()));
         let opts = Arc::new(self.opts); // Clone opts into Arc for sharing
-        let root = Arc::new(self.root); // Clone root into Arc for sharing
+        let root = Arc::new(self.root.clone()); // Clone root into Arc for sharing
         let cancel_flag = self.cancel_flag.clone(); // Move ownership of the Arc
         let progress = self.progress; // Move ownership of the Option<ProgressBar>
         // Stores critical errors that should halt the scan (e.g., channel errors, panics)
@@ -314,13 +314,14 @@ impl FsScanner {
         );
 
         // Use the original root path Arc for tree construction context
-        let root_node = Self::construct_tree_from_flat_nodes(&root, final_nodes).map_err(|e| {
-            error!(error=%e, "Tree construction failed");
-            if let Some(p) = &progress {
-                p.abandon_with_message("Tree construction failed");
-            }
-            e
-        })?;
+        let mut root_node =
+            Self::construct_tree_from_flat_nodes(&root, final_nodes).map_err(|e| {
+                error!(error=%e, "Tree construction failed");
+                if let Some(p) = &progress {
+                    p.abandon_with_message("Tree construction failed");
+                }
+                e
+            })?;
         debug!("Tree construction complete.");
 
         // --- Finalize ---
@@ -346,6 +347,7 @@ impl FsScanner {
             ));
         }
 
+        root_node.path = self.root;
         Ok(FsScanOutput {
             root: root_node,
             stats: final_stats,
@@ -831,7 +833,7 @@ impl FsScanner {
                 .total_bytes
                 .fetch_add(link_metadata.size, Ordering::Relaxed); // Use link's size? Or target size if resolved? Using link meta size here.
 
-            FsNode::Symlink(SymlinkNode {
+            FsNode::Symlink(FsSymlinkNode {
                 name,
                 path: rel_path,
                 metadata: link_metadata,
@@ -855,7 +857,7 @@ impl FsScanner {
                 .total_bytes
                 .fetch_add(dir_metadata.size, Ordering::Relaxed);
 
-            FsNode::Directory(DirectoryNode {
+            FsNode::Directory(FsDirectoryNode {
                 name,
                 path: rel_path,
                 metadata: dir_metadata,
@@ -885,7 +887,7 @@ impl FsScanner {
                 };
 
             match file_metadata.file_type {
-                FileType::TextFile => {
+                FsFileType::TextFile => {
                     // Initialize optional fields
                     let mut content: Option<String> = None;
                     let mut lines: Option<usize> = None;
@@ -951,7 +953,7 @@ impl FsScanner {
                         .total_bytes
                         .fetch_add(file_metadata.size, Ordering::Relaxed);
 
-                    FsNode::File(FileNode {
+                    FsNode::File(FsFileNode {
                         name,
                         path: rel_path,
                         metadata: file_metadata, // Contains updated file_type
@@ -960,21 +962,21 @@ impl FsScanner {
                         chars,
                     })
                 }
-                FileType::BinaryFile => {
+                FsFileType::BinaryFile => {
                     // Update stats for binary files
                     stats.binary_files_processed.fetch_add(1, Ordering::Relaxed);
                     stats
                         .total_bytes
                         .fetch_add(file_metadata.size, Ordering::Relaxed);
 
-                    FsNode::Binary(BinaryNode {
+                    FsNode::Binary(FsBinaryNode {
                         name,
                         path: rel_path,
                         metadata: file_metadata, // Contains updated file_type
                     })
                 }
                 // These cases should not be reachable if heuristic works correctly for is_file()
-                FileType::Directory | FileType::Symlink | FileType::Other => {
+                FsFileType::Directory | FsFileType::Symlink | FsFileType::Other => {
                     unreachable!(
                         "Heuristic determined Text/Binary, but got {:?}",
                         file_metadata.file_type
@@ -995,17 +997,17 @@ impl FsScanner {
 
     // --- Helper Functions (Internal to Scanner impl) ---
 
-    fn create_metadata_struct(fs_meta: &fs::Metadata) -> Result<Metadata, io::Error> {
+    fn create_metadata_struct(fs_meta: &fs::Metadata) -> Result<FsMetadata, io::Error> {
         // Determine base FileType from std::fs::FileType
         let ft = fs_meta.file_type();
         let base_file_type = if ft.is_symlink() {
-            FileType::Symlink
+            FsFileType::Symlink
         } else if ft.is_dir() {
-            FileType::Directory
+            FsFileType::Directory
         } else if ft.is_file() {
-            FileType::BinaryFile
+            FsFileType::BinaryFile
         } else {
-            FileType::Other
+            FsFileType::Other
         };
 
         // Extract permissions (conditionally compiled for Unix)
@@ -1023,7 +1025,7 @@ impl FsScanner {
             }
         };
 
-        Ok(Metadata {
+        Ok(FsMetadata {
             size: fs_meta.len(),
             // Propagate IO error if modification time retrieval fails
             modified: fs_meta.modified()?,
@@ -1034,18 +1036,18 @@ impl FsScanner {
 
     #[instrument(level = "trace", skip(path, metadata, opts, stats), fields(path = %path.display()))]
     fn determine_file_type_heuristic(
-        path: &Path,         // Absolute path needed for reading
-        metadata: &Metadata, // Provide existing metadata for size check
+        path: &Path,           // Absolute path needed for reading
+        metadata: &FsMetadata, // Provide existing metadata for size check
         opts: &FsScannerOpts,
         stats: &FsScanStats,
-    ) -> Result<FileType, ScannerError> {
+    ) -> Result<FsFileType, ScannerError> {
         // Returns IO errors related to detection read
         trace!("Running heuristic file type determination...");
 
         // Handle obvious cases first
         if metadata.size == 0 {
             trace!("Classified as TextFile (zero size)");
-            return Ok(FileType::TextFile); // Empty file is considered text
+            return Ok(FsFileType::TextFile); // Empty file is considered text
         }
         if opts
             .max_file_size_for_content // Reuse this option for heuristic buffer check? Or add a separate one?
@@ -1054,7 +1056,7 @@ impl FsScanner {
             // If we wouldn't even *read* the content due to size, classify as binary preemptively.
             // Avoids reading large files just for the heuristic.
             trace!("Classified as BinaryFile preemptively (exceeds max size limit)");
-            return Ok(FileType::BinaryFile);
+            return Ok(FsFileType::BinaryFile);
         }
 
         // Determine buffer size to read for heuristic check
@@ -1067,7 +1069,7 @@ impl FsScanner {
         // but metadata.size > 0, we still consider it text as we read nothing.
         if buffer_size_to_read == 0 {
             trace!("Classified as TextFile (effective buffer size 0, but file not empty)");
-            return Ok(FileType::TextFile);
+            return Ok(FsFileType::TextFile);
         }
 
         // --- Read Initial Chunk ---
@@ -1091,7 +1093,7 @@ impl FsScanner {
                 trace!(
                     "Read 0 bytes during heuristic check despite non-zero size, classifying as TextFile"
                 );
-                Ok(FileType::TextFile)
+                Ok(FsFileType::TextFile)
             }
             Ok(bytes_read) => {
                 // We only care about the bytes actually read
@@ -1100,7 +1102,7 @@ impl FsScanner {
                 // Check 1: Presence of NULL bytes is a strong indicator of binary data.
                 if memchr::memchr(b'\0', data_slice).is_some() {
                     trace!("Classified as BinaryFile (found null byte)");
-                    return Ok(FileType::BinaryFile);
+                    return Ok(FsFileType::BinaryFile);
                 }
 
                 // Check 2: UTF-8 validity and character ratio (only if no null bytes found)
@@ -1111,7 +1113,7 @@ impl FsScanner {
                         if total_chars == 0 {
                             // Valid UTF-8 but no characters? Possible with only BOM? Treat as text.
                             trace!("Classified as TextFile (valid UTF-8 chunk with 0 chars)");
-                            return Ok(FileType::TextFile);
+                            return Ok(FsFileType::TextFile);
                         }
 
                         // Count non-control characters (excluding whitespace which is allowed in text)
@@ -1132,16 +1134,16 @@ impl FsScanner {
 
                         if ratio >= opts.text_detection_ratio {
                             trace!("Classified as TextFile (ratio >= threshold)");
-                            Ok(FileType::TextFile)
+                            Ok(FsFileType::TextFile)
                         } else {
                             trace!("Classified as BinaryFile (ratio < threshold)");
-                            Ok(FileType::BinaryFile)
+                            Ok(FsFileType::BinaryFile)
                         }
                     }
                     Err(_) => {
                         // If the initial chunk is not valid UTF-8, it's binary.
                         trace!("Classified as BinaryFile (invalid UTF-8 sequence)");
-                        Ok(FileType::BinaryFile)
+                        Ok(FsFileType::BinaryFile)
                     }
                 }
             }
@@ -1305,7 +1307,7 @@ impl FsScanner {
     fn construct_tree_from_flat_nodes(
         absolute_root_path: &Path,
         flat_nodes: Vec<FsNode>,
-    ) -> Result<DirectoryNode, ScannerError> {
+    ) -> Result<FsDirectoryNode, ScannerError> {
         debug!("Constructing node tree from collected nodes...");
 
         // --- Step 1: Organize nodes by parent path and collect directory info ---
@@ -1313,7 +1315,7 @@ impl FsScanner {
         let mut nodes_by_parent: HashMap<PathBuf, Vec<FsNode>> =
             HashMap::with_capacity(flat_nodes.len() / 4 + 1); // Heuristic capacity
         // Map: Directory Path -> (Directory Name, Directory Metadata)
-        let mut dir_info: HashMap<PathBuf, (String, Metadata)> =
+        let mut dir_info: HashMap<PathBuf, (String, FsMetadata)> =
             HashMap::with_capacity(flat_nodes.len() / 10 + 1); // Heuristic capacity
 
         trace!("Populating parent map and extracting directory info...");
@@ -1399,8 +1401,8 @@ impl FsScanner {
     fn build_recursive(
         current_rel_path: &Path,
         nodes_by_parent: &mut HashMap<PathBuf, Vec<FsNode>>, // Mut borrow needed for `remove`
-        dir_info: &HashMap<PathBuf, (String, Metadata)>,     // Read-only borrow
-    ) -> Result<DirectoryNode, ScannerError> {
+        dir_info: &HashMap<PathBuf, (String, FsMetadata)>,   // Read-only borrow
+    ) -> Result<FsDirectoryNode, ScannerError> {
         // --- 1. Get current directory's name and metadata ---
         let (current_name, current_metadata) =
             dir_info.get(current_rel_path).ok_or_else(|| {
@@ -1456,7 +1458,7 @@ impl FsScanner {
         );
 
         // --- 4. Construct and return the DirectoryNode ---
-        Ok(DirectoryNode {
+        Ok(FsDirectoryNode {
             name: current_name.clone(),           // Clone name String
             path: current_rel_path.to_path_buf(), // Clone path PathBuf
             metadata: current_metadata.clone(),   // Clone metadata
@@ -1584,7 +1586,7 @@ mod tests {
     }
 
     // Find node helper (unchanged)
-    fn find_node_by_path<'a>(root: &'a DirectoryNode, rel_path: &Path) -> Option<&'a FsNode> {
+    fn find_node_by_path<'a>(root: &'a FsDirectoryNode, rel_path: &Path) -> Option<&'a FsNode> {
         /* Implementation unchanged */
         let mut current_children: &'a [FsNode] = &root.contents;
         let components: Vec<_> = rel_path

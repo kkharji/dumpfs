@@ -35,6 +35,10 @@ pub enum Error {
     #[error("Scanner error: {0}")]
     Scanner(#[from] crate::fs::ScannerError),
 
+    /// Scanner errors
+    #[error("Formatter error: {0}")]
+    Format(#[from] crate::fs::FsFmtError),
+
     /// Writer errors
     #[error("Writer error: {0}")]
     Writer(String),

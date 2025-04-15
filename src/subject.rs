@@ -1,8 +1,9 @@
 use crate::ensure;
 use crate::error::Result;
-use crate::fs::{FsScanOutput, FsScanner, FsScannerOpts};
+use crate::fs::{FsDirectoryNode, FsFmtOpts, FsScanOutput, FsScanner, FsScannerOpts};
 use crate::git::Repo;
 use crate::remote::RemoteInfo;
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Clone)]
@@ -32,6 +33,34 @@ impl Subject {
             true => Self::new_remote(opts),
             false => Self::new_local(opts),
         }
+    }
+
+    pub fn scan(&mut self, mut opts: FsScannerOpts) -> Result<FsScanOutput> {
+        opts.ignore_patterns
+            .extend_from_slice(crate::fs::misc::common_extra_ignore());
+
+        let scanner = FsScanner::new(&self.root, opts, self.reporter.clone())?;
+        let output = scanner.scan()?;
+
+        Ok(output)
+    }
+
+    pub fn write_fs_node<W: Write>(
+        &self,
+        writer: &mut W,
+        node: &FsDirectoryNode,
+        opts: FsFmtOpts,
+    ) -> Result<()> {
+        crate::fs::fmt_write(writer, node, opts).map_err(Into::into)
+    }
+
+    pub fn save_fs_node(
+        &self,
+        path: impl AsRef<Path>,
+        node: &FsDirectoryNode,
+        opts: FsFmtOpts,
+    ) -> Result<()> {
+        crate::fs::fmt_save(path, node, opts).map_err(Into::into)
     }
 
     /// Create a new Subject from an local path
@@ -68,12 +97,6 @@ impl Subject {
             repo: Some(repo),
             reporter: opts.reporter,
         })
-    }
-
-    pub fn scan(&self, opts: FsScannerOpts) -> Result<FsScanOutput> {
-        let scanner = FsScanner::new(&self.root, opts, self.reporter.clone())?;
-        let output = scanner.scan()?;
-        Ok(output)
     }
 }
 

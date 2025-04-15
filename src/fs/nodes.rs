@@ -2,7 +2,7 @@ use std::{path::PathBuf, time::SystemTime};
 
 /// Classifies the general type of a filesystem entry, potentially using heuristics.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum FileType {
+pub enum FsFileType {
     TextFile,
     BinaryFile,
     Symlink,
@@ -12,28 +12,28 @@ pub enum FileType {
 
 /// Common metadata associated with a filesystem entry.
 #[derive(Debug, Clone)]
-pub struct Metadata {
+pub struct FsMetadata {
     pub size: u64,
     pub modified: SystemTime,
     pub permissions: u32,
-    pub file_type: FileType,
+    pub file_type: FsFileType,
 }
 
 /// Represents a directory in the scanned tree.
 #[derive(Debug, Clone)]
-pub struct DirectoryNode {
+pub struct FsDirectoryNode {
     pub name: String,
     pub path: PathBuf,
-    pub metadata: Metadata,
+    pub metadata: FsMetadata,
     pub contents: Vec<FsNode>,
 }
 
 /// Represents a regular file identified as likely text-based.
 #[derive(Debug, Clone)]
-pub struct FileNode {
+pub struct FsFileNode {
     pub name: String,
     pub path: PathBuf,
-    pub metadata: Metadata,
+    pub metadata: FsMetadata,
     pub content: Option<String>,
     pub lines: Option<usize>,
     pub chars: Option<usize>,
@@ -41,18 +41,18 @@ pub struct FileNode {
 
 /// Represents a regular file identified as likely binary.
 #[derive(Debug, Clone)]
-pub struct BinaryNode {
+pub struct FsBinaryNode {
     pub name: String,
     pub path: PathBuf,
-    pub metadata: Metadata,
+    pub metadata: FsMetadata,
 }
 
 /// Represents a symbolic link.
 #[derive(Debug, Clone)]
-pub struct SymlinkNode {
+pub struct FsSymlinkNode {
     pub name: String,
     pub path: PathBuf,
-    pub metadata: Metadata,
+    pub metadata: FsMetadata,
     pub target: String,
     pub target_is_dir: Option<bool>,
     pub target_exists: Option<bool>,
@@ -61,10 +61,10 @@ pub struct SymlinkNode {
 /// Enum representing any type of node in the scanned filesystem tree.
 #[derive(Debug, Clone)]
 pub enum FsNode {
-    Directory(DirectoryNode),
-    File(FileNode),
-    Binary(BinaryNode),
-    Symlink(SymlinkNode),
+    Directory(FsDirectoryNode),
+    File(FsFileNode),
+    Binary(FsBinaryNode),
+    Symlink(FsSymlinkNode),
 }
 
 impl FsNode {
@@ -89,7 +89,7 @@ impl FsNode {
     }
 
     /// Returns the metadata associated with the node.
-    pub fn metadata(&self) -> &Metadata {
+    pub fn metadata(&self) -> &FsMetadata {
         match self {
             FsNode::Directory(d) => &d.metadata,
             FsNode::File(f) => &f.metadata,
