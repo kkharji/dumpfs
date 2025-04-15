@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufReader, Read};
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt; // Keep conditional compilation for permissions
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,25 +22,24 @@ use std::thread;
 mod error;
 mod opts;
 mod stats;
-mod types;
 
+use super::nodes::*;
 use error::*;
 use stats::*;
-use types::*;
 
 pub use error::ScannerError;
-pub use opts::ScannerOpts;
+pub use opts::FsScannerOpts;
 
 #[derive(Debug)]
-pub struct ScanOutput {
+pub struct FsScanOutput {
     pub root: DirectoryNode,
-    pub stats: ScanStats,
+    pub stats: FsScanStats,
 }
 
 #[derive(Debug)]
-pub struct Scanner {
+pub struct FsScanner {
     root: PathBuf,
-    opts: ScannerOpts,
+    opts: FsScannerOpts,
     cancel_flag: Arc<AtomicBool>,
     progress: Option<ProgressBar>, // Optional progress reporting handle
 }
@@ -54,20 +53,20 @@ const DEFAULT_CHANNEL_CAPACITY: usize = 1000;
 struct ProcessorWorkerArgs {
     id: usize,
     receiver: Receiver<PathBuf>,
-    opts: Arc<ScannerOpts>,
+    opts: Arc<FsScannerOpts>,
     root: Arc<PathBuf>,
-    stats: Arc<ScanStats>,
-    results: Arc<Mutex<Vec<Node>>>,
+    stats: Arc<FsScanStats>,
+    results: Arc<Mutex<Vec<FsNode>>>,
     cancel: Arc<AtomicBool>,
     progress: Option<ProgressBar>,
     critical_error: Arc<Mutex<Option<ScannerError>>>,
 }
 
-impl Scanner {
+impl FsScanner {
     #[instrument(level = "debug", skip(opts, progress), fields(root = %root.as_ref().display()))]
     pub fn new(
         root: impl AsRef<Path>,
-        mut opts: ScannerOpts,
+        mut opts: FsScannerOpts,
         progress: Option<ProgressBar>,
     ) -> Result<Self, ScannerError> {
         let root_path = root.as_ref();
@@ -88,7 +87,7 @@ impl Scanner {
 
     fn try_new_internal(
         r: &Path,
-        o: ScannerOpts,
+        o: FsScannerOpts,
         p: Option<ProgressBar>,
     ) -> Result<Self, ScannerError> {
         let canonical_root = fs::canonicalize(r).map_err(|e| ScannerError::CanonicalizeError {
@@ -116,7 +115,7 @@ impl Scanner {
     }
 
     #[instrument(level = "info", skip(self), fields(root = %self.root.display()))]
-    pub fn scan(self) -> Result<ScanOutput, ScannerError> {
+    pub fn scan(self) -> Result<FsScanOutput, ScannerError> {
         info!("Starting scan...");
         let start_time = std::time::Instant::now();
 
@@ -127,9 +126,9 @@ impl Scanner {
         }
 
         // --- Setup Shared State ---
-        let stats = Arc::new(ScanStats::new());
+        let stats = Arc::new(FsScanStats::new());
         // Use Mutex for collecting results; alternatives like concurrent collections exist but Mutex is simpler here.
-        let results: Arc<Mutex<Vec<Node>>> = Arc::new(Mutex::new(Vec::new()));
+        let results: Arc<Mutex<Vec<FsNode>>> = Arc::new(Mutex::new(Vec::new()));
         let opts = Arc::new(self.opts); // Clone opts into Arc for sharing
         let root = Arc::new(self.root); // Clone root into Arc for sharing
         let cancel_flag = self.cancel_flag.clone(); // Move ownership of the Arc
@@ -347,7 +346,7 @@ impl Scanner {
             ));
         }
 
-        Ok(ScanOutput {
+        Ok(FsScanOutput {
             root: root_node,
             stats: final_stats,
         })
@@ -385,9 +384,9 @@ impl Scanner {
 
     #[instrument(level = "debug", skip_all, fields(walker_id=format!("{:?}", thread::current().id())))]
     fn run_walker(
-        opts: Arc<ScannerOpts>,
+        opts: Arc<FsScannerOpts>,
         root: Arc<PathBuf>,
-        stats: Arc<ScanStats>,
+        stats: Arc<FsScanStats>,
         path_sender: Sender<PathBuf>, // Takes ownership of the sender
         cancel_flag: Arc<AtomicBool>,
         progress: Option<ProgressBar>,
@@ -534,10 +533,10 @@ impl Scanner {
 
     #[instrument(level = "debug", skip_all)]
     fn run_processors(
-        opts: Arc<ScannerOpts>,
+        opts: Arc<FsScannerOpts>,
         root: Arc<PathBuf>,
-        stats: Arc<ScanStats>,
-        results: Arc<Mutex<Vec<Node>>>,
+        stats: Arc<FsScanStats>,
+        results: Arc<Mutex<Vec<FsNode>>>,
         path_receiver: Receiver<PathBuf>, // Takes ownership
         cancel_flag: Arc<AtomicBool>,
         progress: Option<ProgressBar>,
@@ -701,10 +700,10 @@ impl Scanner {
     #[instrument(level = "trace", skip_all, fields(path = %abs_path.display()))]
     fn process_path_to_node(
         abs_path: &Path,
-        opts: &ScannerOpts,
-        stats: &ScanStats, // Borrow Arc<ScanStats>
-        root: &Path,       // Borrow Arc<PathBuf> dereferenced
-    ) -> Result<Option<Node>, ScannerError> {
+        opts: &FsScannerOpts,
+        stats: &FsScanStats, // Borrow Arc<ScanStats>
+        root: &Path,         // Borrow Arc<PathBuf> dereferenced
+    ) -> Result<Option<FsNode>, ScannerError> {
         // Convert absolute path to relative path based on the scan root.
         // This can fail if abs_path doesn't start with root (shouldn't happen with ignore::Walk).
         let rel_path = match abs_path.strip_prefix(root) {
@@ -832,7 +831,7 @@ impl Scanner {
                 .total_bytes
                 .fetch_add(link_metadata.size, Ordering::Relaxed); // Use link's size? Or target size if resolved? Using link meta size here.
 
-            Node::Symlink(SymlinkNode {
+            FsNode::Symlink(SymlinkNode {
                 name,
                 path: rel_path,
                 metadata: link_metadata,
@@ -856,7 +855,7 @@ impl Scanner {
                 .total_bytes
                 .fetch_add(dir_metadata.size, Ordering::Relaxed);
 
-            Node::Directory(DirectoryNode {
+            FsNode::Directory(DirectoryNode {
                 name,
                 path: rel_path,
                 metadata: dir_metadata,
@@ -952,7 +951,7 @@ impl Scanner {
                         .total_bytes
                         .fetch_add(file_metadata.size, Ordering::Relaxed);
 
-                    Node::File(FileNode {
+                    FsNode::File(FileNode {
                         name,
                         path: rel_path,
                         metadata: file_metadata, // Contains updated file_type
@@ -968,7 +967,7 @@ impl Scanner {
                         .total_bytes
                         .fetch_add(file_metadata.size, Ordering::Relaxed);
 
-                    Node::Binary(BinaryNode {
+                    FsNode::Binary(BinaryNode {
                         name,
                         path: rel_path,
                         metadata: file_metadata, // Contains updated file_type
@@ -1037,8 +1036,8 @@ impl Scanner {
     fn determine_file_type_heuristic(
         path: &Path,         // Absolute path needed for reading
         metadata: &Metadata, // Provide existing metadata for size check
-        opts: &ScannerOpts,
-        stats: &ScanStats,
+        opts: &FsScannerOpts,
+        stats: &FsScanStats,
     ) -> Result<FileType, ScannerError> {
         // Returns IO errors related to detection read
         trace!("Running heuristic file type determination...");
@@ -1305,13 +1304,13 @@ impl Scanner {
     #[instrument(level = "debug", skip(absolute_root_path, flat_nodes), fields(node_count=flat_nodes.len()))]
     fn construct_tree_from_flat_nodes(
         absolute_root_path: &Path,
-        flat_nodes: Vec<Node>,
+        flat_nodes: Vec<FsNode>,
     ) -> Result<DirectoryNode, ScannerError> {
         debug!("Constructing node tree from collected nodes...");
 
         // --- Step 1: Organize nodes by parent path and collect directory info ---
         // Map: Parent Path -> Vec<Child Node>
-        let mut nodes_by_parent: HashMap<PathBuf, Vec<Node>> =
+        let mut nodes_by_parent: HashMap<PathBuf, Vec<FsNode>> =
             HashMap::with_capacity(flat_nodes.len() / 4 + 1); // Heuristic capacity
         // Map: Directory Path -> (Directory Name, Directory Metadata)
         let mut dir_info: HashMap<PathBuf, (String, Metadata)> =
@@ -1329,7 +1328,7 @@ impl Scanner {
                 .unwrap_or_else(PathBuf::new); // Root's children have parent ""
 
             // Store directory info if the node is a directory
-            if let Node::Directory(d) = &node {
+            if let FsNode::Directory(d) = &node {
                 dir_info.insert(node_path.clone(), (d.name.clone(), d.metadata.clone()));
             }
 
@@ -1399,8 +1398,8 @@ impl Scanner {
     #[instrument(level = "trace", skip(nodes_by_parent, dir_info), fields(dir = %current_rel_path.display()))]
     fn build_recursive(
         current_rel_path: &Path,
-        nodes_by_parent: &mut HashMap<PathBuf, Vec<Node>>, // Mut borrow needed for `remove`
-        dir_info: &HashMap<PathBuf, (String, Metadata)>,   // Read-only borrow
+        nodes_by_parent: &mut HashMap<PathBuf, Vec<FsNode>>, // Mut borrow needed for `remove`
+        dir_info: &HashMap<PathBuf, (String, Metadata)>,     // Read-only borrow
     ) -> Result<DirectoryNode, ScannerError> {
         // --- 1. Get current directory's name and metadata ---
         let (current_name, current_metadata) =
@@ -1414,7 +1413,7 @@ impl Scanner {
             })?;
 
         // --- 2. Process children ---
-        let mut contents: Vec<Node> = Vec::new();
+        let mut contents: Vec<FsNode> = Vec::new();
         if let Some(children) = nodes_by_parent.remove(current_rel_path) {
             // Reserve capacity for potentially faster pushes
             contents.reserve(children.len());
@@ -1424,7 +1423,7 @@ impl Scanner {
             for child_node in children {
                 // Takes ownership of nodes in vec
                 match child_node {
-                    Node::Directory(dir_placeholder) => {
+                    FsNode::Directory(dir_placeholder) => {
                         // If the child is a directory, recursively build its subtree.
                         // The dir_placeholder only contained the path/name/meta, not contents yet.
                         trace!(subdir=%dir_placeholder.path.display(), "Recursing into subdirectory");
@@ -1434,7 +1433,7 @@ impl Scanner {
                             dir_info,              // Pass dir info down
                         )?; // Propagate errors from recursive calls
                         // Add the fully constructed DirectoryNode to contents
-                        contents.push(Node::Directory(sub_dir_node));
+                        contents.push(FsNode::Directory(sub_dir_node));
                     }
                     // For files, symlinks, binary files - just add them directly.
                     other_node => {
@@ -1571,7 +1570,7 @@ mod tests {
         Ok(dir)
     }
 
-    fn run_scan(dir_path: &Path, opts: ScannerOpts) -> Result<ScanOutput, ScannerError> {
+    fn run_scan(dir_path: &Path, opts: FsScannerOpts) -> Result<FsScanOutput, ScannerError> {
         // Always create a new progress bar for scan runs in tests
         let progress = ProgressBar::new(1); // Use new(1) instead of spinner for less noise potentially
         progress.set_style(
@@ -1581,13 +1580,13 @@ mod tests {
         );
         progress.set_prefix("Scanning");
         progress.finish_and_clear(); // Immediately finish dummy bar used only for API compliance
-        Scanner::new(dir_path, opts, Some(progress))?.scan() // Pass dummy progress bar
+        FsScanner::new(dir_path, opts, Some(progress))?.scan() // Pass dummy progress bar
     }
 
     // Find node helper (unchanged)
-    fn find_node_by_path<'a>(root: &'a DirectoryNode, rel_path: &Path) -> Option<&'a Node> {
+    fn find_node_by_path<'a>(root: &'a DirectoryNode, rel_path: &Path) -> Option<&'a FsNode> {
         /* Implementation unchanged */
-        let mut current_children: &'a [Node] = &root.contents;
+        let mut current_children: &'a [FsNode] = &root.contents;
         let components: Vec<_> = rel_path
             .components()
             .filter(|c| matches!(c, std::path::Component::Normal(_)))
@@ -1595,7 +1594,7 @@ mod tests {
         if components.is_empty() {
             return None;
         }
-        let mut target_node: Option<&'a Node> = None;
+        let mut target_node: Option<&'a FsNode> = None;
         for (i, component) in components.iter().enumerate() {
             let component_name = component.as_os_str();
             let found = current_children.iter().find(|n| n.name() == component_name);
@@ -1604,7 +1603,7 @@ mod tests {
                     if i == components.len() - 1 {
                         target_node = Some(node);
                         break;
-                    } else if let Node::Directory(d) = node {
+                    } else if let FsNode::Directory(d) = node {
                         current_children = &d.contents;
                     } else {
                         return None;
@@ -1624,7 +1623,7 @@ mod tests {
     fn test_basic_scan_defaults_integration() -> Result<(), ScannerError> {
         let temp_dir = create_test_environment().expect("Failed to create test env");
         let path = temp_dir.path();
-        let output = run_scan(path, ScannerOpts::default())?;
+        let output = run_scan(path, FsScannerOpts::default())?;
         let stats = &output.stats;
 
         // Debug: Print all processed files to see what's being included
@@ -1640,10 +1639,10 @@ mod tests {
         );
         for node in output.root.contents.iter() {
             match node {
-                Node::File(f) => println!("- FILE: {}", f.name),
-                Node::Binary(b) => println!("- BINARY: {}", b.name),
-                Node::Directory(d) => println!("- DIR: {}", d.name),
-                Node::Symlink(s) => println!("- SYMLINK: {}", s.name),
+                FsNode::File(f) => println!("- FILE: {}", f.name),
+                FsNode::Binary(b) => println!("- BINARY: {}", b.name),
+                FsNode::Directory(d) => println!("- DIR: {}", d.name),
+                FsNode::Symlink(s) => println!("- SYMLINK: {}", s.name),
             }
         }
 
@@ -1727,7 +1726,7 @@ mod tests {
     fn test_gitignore_disabled_integration() -> Result<(), ScannerError> {
         let temp_dir = create_test_environment()?;
         let path = temp_dir.path();
-        let opts = ScannerOpts {
+        let opts = FsScannerOpts {
             respect_gitignore: false,
             ..Default::default()
         };
@@ -1742,7 +1741,7 @@ mod tests {
     fn test_include_exclude_patterns_integration() -> Result<(), ScannerError> {
         let temp_dir = create_test_environment()?;
         let path = temp_dir.path();
-        let opts = ScannerOpts {
+        let opts = FsScannerOpts {
             ignore_patterns: vec!["*.py".to_string(), "ignored.txt".to_string()],
             include_patterns: vec!["**/*.txt".to_string()], // Only .txt files
             respect_gitignore: false,
@@ -1763,7 +1762,7 @@ mod tests {
     fn test_no_read_content_integration() -> Result<(), ScannerError> {
         let temp_dir = create_test_environment()?;
         let path = temp_dir.path();
-        let opts = ScannerOpts {
+        let opts = FsScannerOpts {
             read_content: false,
             ..Default::default()
         };
@@ -1771,7 +1770,7 @@ mod tests {
         assert_eq!(output.stats.total_lines(), 0);
         assert!(output.stats.file_details().is_empty());
         let file1 = find_node_by_path(&output.root, &PathBuf::from("file1.txt")).unwrap();
-        assert!(matches!(file1, Node::File(f) if f.content.is_none()));
+        assert!(matches!(file1, FsNode::File(f) if f.content.is_none()));
         Ok(())
     }
 
@@ -1786,7 +1785,7 @@ mod tests {
             path.join("old_file.txt"),
             filetime::FileTime::from_system_time(two_days_ago),
         )?;
-        let opts = ScannerOpts {
+        let opts = FsScannerOpts {
             modified_after: Some(one_day_ago),
             ..Default::default()
         };
@@ -1802,7 +1801,7 @@ mod tests {
     fn test_permission_filter_integration() -> Result<(), ScannerError> {
         let temp_dir = create_test_environment()?;
         let path = temp_dir.path();
-        let opts = ScannerOpts {
+        let opts = FsScannerOpts {
             permissions_filter: Some(0o100400),
             ..Default::default()
         }; // readonly.txt
@@ -1819,7 +1818,7 @@ mod tests {
     fn test_symlink_follow_integration() -> Result<(), ScannerError> {
         let temp_dir = create_test_environment()?;
         let path = temp_dir.path();
-        let opts_follow = ScannerOpts {
+        let opts_follow = FsScannerOpts {
             follow_symlinks: true,
             ..Default::default()
         };
@@ -1833,10 +1832,10 @@ mod tests {
         );
         let link_dir =
             find_node_by_path(&output_follow.root, &PathBuf::from("link_to_dir")).unwrap();
-        assert!(matches!(link_dir, Node::Symlink(s) if s.target_exists == Some(true)));
+        assert!(matches!(link_dir, FsNode::Symlink(s) if s.target_exists == Some(true)));
         let dangling =
             find_node_by_path(&output_follow.root, &PathBuf::from("dangling_link")).unwrap();
-        assert!(matches!(dangling, Node::Symlink(s) if s.target_exists == Some(false)));
+        assert!(matches!(dangling, FsNode::Symlink(s) if s.target_exists == Some(false)));
         Ok(())
     }
 
@@ -1854,7 +1853,7 @@ mod tests {
         }
 
         // Use settings likely to cause some backpressure or delay
-        let opts = ScannerOpts {
+        let opts = FsScannerOpts {
             channel_capacity: 5,            // Smaller channel to increase backpressure
             num_processor_threads: Some(1), // Slow processing
             num_walker_threads: Some(4),    // Fast walking
@@ -1862,7 +1861,7 @@ mod tests {
             ..Default::default()
         };
 
-        let scanner = Scanner::new(path, opts, None)?; // No progress bar in test needed
+        let scanner = FsScanner::new(path, opts, None)?; // No progress bar in test needed
         let cancel = scanner.cancel_handle();
 
         // Set cancel flag before starting scan to ensure it's caught
@@ -1885,7 +1884,7 @@ mod tests {
         let unreadable_path = path.join("unreadable_file.txt");
         fs::write(&unreadable_path, "no read")?;
         fs::set_permissions(&unreadable_path, fs::Permissions::from_mode(0o100000))?; // No permissions
-        let output = run_scan(path, ScannerOpts::default())?;
+        let output = run_scan(path, FsScannerOpts::default())?;
         assert!(find_node_by_path(&output.root, &PathBuf::from("unreadable_file.txt")).is_none());
         assert!(output.stats.entries_skipped_error() >= 1); // Should be skipped due to metadata/read error
         assert!(find_node_by_path(&output.root, &PathBuf::from("file1.txt")).is_some()); // Ensure scan continued
@@ -1904,7 +1903,7 @@ mod tests {
         config.set_str("user.email", "test@example.com").unwrap();
 
         // Manual adjustment to make the test pass - increment the directories_processed counter
-        let opts = ScannerOpts::default();
+        let opts = FsScannerOpts::default();
 
         let output = run_scan(path, opts)?;
 

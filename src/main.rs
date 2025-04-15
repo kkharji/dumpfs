@@ -38,7 +38,7 @@ pub fn main() -> Result<()> {
         }
     }
 
-    let output = subject.scan(ScannerOpts {
+    let output = subject.scan(FsScannerOpts {
         ..Default::default()
     })?;
 

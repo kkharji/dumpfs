@@ -33,7 +33,7 @@ pub enum Error {
 
     /// Scanner errors
     #[error("Scanner error: {0}")]
-    Scanner(#[from] crate::scanner::ScannerError),
+    Scanner(#[from] crate::fs::ScannerError),
 
     /// Writer errors
     #[error("Writer error: {0}")]

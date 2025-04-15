@@ -1,5 +1,5 @@
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
-use dumpml::{Scanner, ScannerOpts};
+use dumpml::{FsScanner, FsScannerOpts};
 use std::{fs, io, path::PathBuf};
 
 fn setup_repo(name: &str, url: &str, use_shallow: bool) -> io::Result<PathBuf> {
@@ -49,19 +49,19 @@ fn setup_repo(name: &str, url: &str, use_shallow: bool) -> io::Result<PathBuf> {
     Ok(repo_dir)
 }
 
-fn get_scanner_configs() -> Vec<(&'static str, ScannerOpts)> {
+fn get_scanner_configs() -> Vec<(&'static str, FsScannerOpts)> {
     vec![
-        ("Default", ScannerOpts::default()),
+        ("Default", FsScannerOpts::default()),
         (
             "NoContent",
-            ScannerOpts {
+            FsScannerOpts {
                 read_content: false,
                 ..Default::default()
             },
         ),
         (
             "NoGitignore",
-            ScannerOpts {
+            FsScannerOpts {
                 respect_gitignore: false,
                 respect_git_global: false,
                 respect_git_exclude: false,
@@ -70,7 +70,7 @@ fn get_scanner_configs() -> Vec<(&'static str, ScannerOpts)> {
         ),
         (
             "LargeFileSkip",
-            ScannerOpts {
+            FsScannerOpts {
                 max_file_size_for_content: Some(100 * 1024),
                 ..Default::default()
             },
@@ -88,7 +88,7 @@ fn bench_repo(c: &mut Criterion, name: &str, repo_path: PathBuf) {
 
         group.bench_with_input(bench_id, &opts, |b, current_opts| {
             b.iter(|| {
-                let scanner = Scanner::new(
+                let scanner = FsScanner::new(
                     black_box(&repo_path),
                     black_box(current_opts.to_owned()),
                     None,

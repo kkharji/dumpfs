@@ -1,11 +1,11 @@
-use super::types::FileDetail;
+use crate::fs::nodes::FileDetail;
 use dashmap::DashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// Holds statistics collected during the scan, using atomics for thread safety.
 #[derive(Debug, Default)]
-pub struct ScanStats {
+pub struct FsScanStats {
     // Processed counts
     pub(super) text_files_processed: AtomicUsize,
     pub(super) binary_files_processed: AtomicUsize,
@@ -27,7 +27,7 @@ pub struct ScanStats {
     pub(super) file_details: DashMap<PathBuf, FileDetail>, // Stores lines/chars per file if read
 }
 
-impl ScanStats {
+impl FsScanStats {
     /// Creates a new, empty `ScanStats` instance.
     pub(crate) fn new() -> Self {
         Default::default()

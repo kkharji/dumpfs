@@ -7,7 +7,7 @@ use std::{path::PathBuf, time::SystemTime};
 
 /// Configuration options for the filesystem scanner.
 #[derive(Debug, Clone)]
-pub struct ScannerOpts {
+pub struct FsScannerOpts {
     // --- Filtering & Traversal ---
     pub respect_gitignore: bool,
     pub respect_git_global: bool,
@@ -16,7 +16,7 @@ pub struct ScannerOpts {
     pub ignore_patterns: Vec<String>,
     pub include_patterns: Vec<String>,
     pub follow_symlinks: bool,
-    pub hidden: bool,                    // Whether to skip hidden files/dirs
+    pub hidden: bool, // Whether to skip hidden files/dirs
     pub max_depth: Option<usize>,
     pub modified_after: Option<SystemTime>,
     pub modified_before: Option<SystemTime>,
@@ -41,7 +41,7 @@ pub struct ScannerOpts {
     pub channel_capacity: usize,
 }
 
-impl Default for ScannerOpts {
+impl Default for FsScannerOpts {
     /// Provides sensible default values for scanner options.
     fn default() -> Self {
         Self {
@@ -53,7 +53,7 @@ impl Default for ScannerOpts {
             ignore_patterns: Vec::new(),
             include_patterns: Vec::new(),
             follow_symlinks: false,
-            hidden: false,                // By default, include hidden files/dirs
+            hidden: false, // By default, include hidden files/dirs
             max_depth: None,
             modified_after: None,
             modified_before: None,

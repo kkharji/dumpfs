@@ -1,11 +1,10 @@
 mod cache;
 mod error;
+mod fs;
 mod git;
+mod remote;
 mod subject;
 
-mod remote;
-mod scanner;
-
 pub use error::*;
-pub use scanner::{ScanOutput, Scanner, ScannerOpts};
+pub use fs::{FsScanOutput, FsScanner, FsScannerOpts};
 pub use subject::{Subject, SubjectOpts};

@@ -1,8 +1,8 @@
 use crate::ensure;
 use crate::error::Result;
+use crate::fs::{FsScanOutput, FsScanner, FsScannerOpts};
 use crate::git::Repo;
 use crate::remote::RemoteInfo;
-use crate::scanner::{ScanOutput, Scanner, ScannerOpts};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Clone)]
@@ -70,8 +70,8 @@ impl Subject {
         })
     }
 
-    pub fn scan(&self, opts: ScannerOpts) -> Result<ScanOutput> {
-        let scanner = Scanner::new(&self.root, opts, self.reporter.clone())?;
+    pub fn scan(&self, opts: FsScannerOpts) -> Result<FsScanOutput> {
+        let scanner = FsScanner::new(&self.root, opts, self.reporter.clone())?;
         let output = scanner.scan()?;
         Ok(output)
     }

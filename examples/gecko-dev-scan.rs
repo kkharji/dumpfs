@@ -8,7 +8,7 @@ pub fn main() -> Result<()> {
         ..Default::default()
     })?;
 
-    let _ = subject.scan(ScannerOpts {
+    let _ = subject.scan(FsScannerOpts {
         ..Default::default()
     })?;
 
