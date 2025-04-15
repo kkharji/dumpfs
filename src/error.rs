@@ -1,9 +1,6 @@
 //! Global error handling for dumpfs
 use std::io;
 
-// use crate::subject::SubjectError;
-// use crate::tokenizer::TokenizerError;
-
 /// Global error type for dumpfs operations
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
@@ -36,7 +33,7 @@ pub enum Error {
 
     /// Scanner errors
     #[error("Scanner error: {0}")]
-    Scanner(String),
+    Scanner(#[from] crate::scanner::ScannerError),
 
     /// Writer errors
     #[error("Writer error: {0}")]

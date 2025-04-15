@@ -126,8 +126,8 @@ impl Repo {
     }
 
     /// Clone the repository
-    #[instrument(skip(self), fields(url = %self.info.url, path = %self.root.display()))]
-    pub fn clone(&self) -> Result<()> {
+    #[instrument(skip(self, ui_progress), fields(url = %self.info.url, path = %self.root.display()))]
+    pub fn clone(&self, ui_progress: Option<indicatif::ProgressBar>) -> Result<()> {
         debug!("Cloning repository");
 
         // Make sure the parent directory exists
@@ -138,6 +138,9 @@ impl Repo {
             Ok(_) => debug!("Parent directory created successfully"),
             Err(e) => {
                 error!(error = %e, "Failed to create parent directory");
+                if let Some(p) = &ui_progress {
+                    p.set_message(format!("Failed to create directory: {}", e));
+                }
                 return Err(e.into());
             }
         }
@@ -152,11 +155,25 @@ impl Repo {
         // Set up progress reporting
         let progress = ProgressHandler::new();
         let progress_clone = progress.clone();
+        let ui_prog_clone = ui_progress.clone();
 
         callbacks.transfer_progress(move |stats| {
             let total = stats.total_objects();
             let current = stats.received_objects();
             progress_clone.update(current, total);
+
+            if let Some(p) = &ui_prog_clone {
+                if total > 0 {
+                    let percent = (current as f32 / total as f32) * 100.0;
+                    p.set_message(format!(
+                        "Cloning: {}/{} objects ({:.1}%)",
+                        current, total, percent
+                    ));
+                } else {
+                    p.set_message(format!("Cloning: {} objects", current));
+                }
+            }
+
             true
         });
         debug!("Progress callback set up");
@@ -216,8 +233,8 @@ impl Repo {
     }
 
     /// Update the repository by fetching latest changes
-    #[instrument(skip(self), fields(path = %self.root.display()))]
-    pub fn update(&mut self) -> Result<()> {
+    #[instrument(skip(self, ui_progress), fields(path = %self.root.display()))]
+    pub fn update(&mut self, ui_progress: Option<indicatif::ProgressBar>) -> Result<()> {
         debug!("Updating repository");
 
         let repo = self.open()?;
@@ -233,11 +250,25 @@ impl Repo {
         // Set up progress reporting
         let progress = ProgressHandler::new();
         let progress_clone = progress.clone();
+        let ui_prog_clone = ui_progress.clone();
 
         callbacks.transfer_progress(move |stats| {
             let total = stats.total_objects();
             let current = stats.received_objects();
             progress_clone.update(current, total);
+
+            if let Some(p) = &ui_prog_clone {
+                if total > 0 {
+                    let percent = (current as f32 / total as f32) * 100.0;
+                    p.set_message(format!(
+                        "Updating: {}/{} objects ({:.1}%)",
+                        current, total, percent
+                    ));
+                } else {
+                    p.set_message(format!("Updating: {} objects", current));
+                }
+            }
+
             true
         });
         debug!("Progress callback set up for update");
@@ -356,15 +387,21 @@ impl Repo {
     }
 
     /// Ensure the repository is cloned and updated
-    pub fn ensure_cloned(&mut self) -> Result<()> {
+    pub fn ensure_cloned(&mut self, progress: Option<indicatif::ProgressBar>) -> Result<()> {
         debug!("Ensuring repository is cloned and updated");
 
         if !self.exists() {
             debug!("Repository does not exist, cloning");
+            if let Some(p) = &progress {
+                p.set_message(format!("Cloning repository {}...", self.info.name));
+            }
 
-            match self.clone() {
+            match self.clone(progress.clone()) {
                 Ok(_) => {
                     debug!("Clone completed successfully");
+                    if let Some(p) = &progress {
+                        p.set_message("Clone completed successfully");
+                    }
 
                     let exists_after = self.exists();
                     debug!(
@@ -390,26 +427,50 @@ impl Repo {
                             self.root
                         );
                         error!(message = %err_msg, "Clone verification failed");
+                        if let Some(p) = &progress {
+                            p.abandon_with_message(format!(
+                                "Clone verification failed: {}",
+                                err_msg
+                            ));
+                        }
                         return Err(GitError::CloneError(err_msg));
                     }
                 }
                 Err(e) => {
                     error!(error = ?e, "Clone failed");
+                    if let Some(p) = &progress {
+                        p.abandon_with_message(format!("Clone failed: {}", e));
+                    }
                     return Err(e);
                 }
             }
         } else {
             debug!("Repository exists, updating");
-            match self.update() {
-                Ok(_) => debug!("Update completed successfully"),
-                Err(e) => {
-                    error!(error = ?e, "Update failed");
-                    return Err(e);
-                }
+            if let Some(p) = &progress {
+                p.set_message(format!("Updating repository {}...", self.info.name));
             }
+            // TODO: Define an option to contorl whether to update the code
+            //match self.update(progress.clone()) {
+            //    Ok(_) => {
+            //        debug!("Update completed successfully");
+            //        if let Some(p) = &progress {
+            //            p.set_message("Update completed successfully");
+            //        }
+            //    }
+            //    Err(e) => {
+            //        error!(error = ?e, "Update failed");
+            //        if let Some(p) = &progress {
+            //            p.abandon_with_message(format!("Update failed: {}", e));
+            //        }
+            //        return Err(e);
+            //    }
+            //}
         }
 
         debug!("Repository is ready for use");
+        if let Some(p) = &progress {
+            p.set_message(format!("Repository {} ready", self.info.name));
+        }
         Ok(())
     }
 
@@ -792,7 +853,7 @@ mod tests {
         );
         assert!(!exists_before);
 
-        let clone_result = repo.ensure_cloned();
+        let clone_result = repo.ensure_cloned(None);
         if let Err(ref e) = clone_result {
             println!("Clone failed: {}", e);
             // Instead of silently returning, make the test fail with a clear message
@@ -840,7 +901,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_secs(1));
 
         // Test update operation
-        let update_result = repo.update();
+        let update_result = repo.update(None);
         if let Err(ref e) = update_result {
             println!("Update failed: {}", e);
             panic!("Repository update failed: {}", e);
@@ -907,7 +968,7 @@ mod tests {
         let mut repo = Repo::new(info);
 
         // Need to clone first
-        let clone_result = repo.ensure_cloned();
+        let clone_result = repo.ensure_cloned(None);
         if let Err(ref e) = clone_result {
             println!("Clone failed: {}", e);
             // Skip rest of test if clone fails
@@ -978,7 +1039,7 @@ mod tests {
         assert!(!exists_before);
 
         // Step 1: Clone the repository
-        let result = repo.ensure_cloned();
+        let result = repo.ensure_cloned(None);
         if let Err(ref e) = result {
             println!("Clone failed: {}", e);
             // Skip rest of test if clone fails
@@ -1019,7 +1080,7 @@ mod tests {
         }
 
         // Step 3: Update the repository
-        let update_result = repo.update();
+        let update_result = repo.update(None);
         assert!(update_result.is_ok());
 
         // Step 4: Get a file path

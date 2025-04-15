@@ -48,7 +48,7 @@ impl RemoteInfo {
         })
     }
 
-    pub fn is_supported(input: &str) -> bool {
+    pub fn is_remote_input(input: &str) -> bool {
         input.starts_with("http") || input.starts_with("git@")
     }
 }

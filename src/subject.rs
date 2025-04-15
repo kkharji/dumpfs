@@ -2,62 +2,93 @@ use crate::ensure;
 use crate::error::Result;
 use crate::git::Repo;
 use crate::remote::RemoteInfo;
-use std::path::PathBuf;
+use crate::scanner::{ScanOutput, Scanner, ScannerOpts};
+use std::path::{Path, PathBuf};
 
+#[derive(Debug, Default, Clone)]
+pub struct SubjectOpts {
+    pub input: String,
+    pub reporter: Option<indicatif::ProgressBar>,
+}
 #[derive(Debug, Default)]
 pub struct Subject {
     pub root: PathBuf,
     pub remote: Option<RemoteInfo>,
     pub file: Option<String>,
     pub repo: Option<Repo>,
+    reporter: Option<indicatif::ProgressBar>,
 }
 
 impl Subject {
-    /// Create a new Subject from an input path or URL
-    pub fn new(input: String) -> Result<Self> {
-        if RemoteInfo::is_supported(&input) {
-            let remote_info = RemoteInfo::new(input)?;
-            let repo = Repo::new(remote_info.clone());
+    /// Create new subject based on input
+    pub fn new(opts: SubjectOpts) -> Result<Self> {
+        ensure!(
+            !opts.input.is_empty(),
+            InvalidArgument,
+            "Input cannot be empty string!"
+        );
 
-            return Ok(Subject {
-                root: repo.root.clone(),
-                file: remote_info.blob.clone(),
-                remote: Some(remote_info),
-                repo: Some(repo),
-            });
+        match RemoteInfo::is_remote_input(&opts.input) {
+            true => Self::new_remote(opts),
+            false => Self::new_local(opts),
         }
+    }
 
-        let path = PathBuf::from(&input);
+    /// Create a new Subject from an local path
+    fn new_local(opts: SubjectOpts) -> Result<Self> {
+        let path = PathBuf::from(&opts.input);
 
         ensure!(path.exists(), PathNotFound, "{}", path.display());
 
         Ok(Subject {
-            root: path
-                .is_dir()
-                .then_some(path.as_path())
-                .or_else(|| path.parent())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(".")),
-            file: path
-                .is_file()
-                .then(|| path.file_name().map(|f| f.to_string_lossy().to_string()))
-                .flatten(),
+            root: get_root(&path),
+            file: get_file(path),
             repo: None,
             ..Default::default()
         })
     }
 
-    /// Ensure the repository is cloned and up to date
-    pub fn ensure_repo_cloned(&mut self) -> Result<()> {
-        if let Some(repo) = &mut self.repo {
-            repo.ensure_cloned()?;
-            if !repo.exists() {
-                self.root = repo.root.clone();
-            }
+    /// Create a new Subject from URL
+    fn new_remote(opts: SubjectOpts) -> Result<Self> {
+        let remote_info = RemoteInfo::new(opts.input)?;
+        let mut repo = Repo::new(remote_info.clone());
+
+        repo.ensure_cloned(opts.reporter.clone())?;
+
+        if let Some(ref tree) = remote_info.tree {
+            repo.root = repo.root.join(tree)
         }
 
-        Ok(())
+        ensure!(repo.root.exists(), PathNotFound, "{}", repo.root.display());
+
+        Ok(Subject {
+            root: repo.root.clone(),
+            file: remote_info.blob.clone(),
+            remote: Some(remote_info),
+            repo: Some(repo),
+            reporter: opts.reporter,
+        })
     }
+
+    pub fn scan(&self, opts: ScannerOpts) -> Result<ScanOutput> {
+        let scanner = Scanner::new(&self.root, opts, self.reporter.clone())?;
+        let output = scanner.scan()?;
+        Ok(output)
+    }
+}
+
+fn get_file(path: PathBuf) -> Option<String> {
+    path.is_file()
+        .then(|| path.file_name().map(|f| f.to_string_lossy().to_string()))
+        .flatten()
+}
+
+fn get_root(path: &Path) -> PathBuf {
+    path.is_dir()
+        .then_some(path)
+        .or_else(|| path.parent())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[cfg(test)]
@@ -74,8 +105,11 @@ mod tests {
         unsafe { std::env::set_var("XDG_CACHE_HOME", cache_path) };
 
         // Create a subject with a remote URL
-        let subject = Subject::new("https://github.com/owner/repo".to_string())
-            .expect("Subject creation should succeed");
+        let subject = Subject::new(SubjectOpts {
+            input: "https://github.com/owner/repo".into(),
+            ..Default::default()
+        })
+        .expect("Subject creation should succeed");
 
         // Check that the subject has the expected properties
         assert!(subject.remote.is_some());
@@ -101,8 +135,11 @@ mod tests {
         fs::write(&file_path, "test content").unwrap();
 
         // Create a subject with a local file path
-        let subject = Subject::new(file_path.to_string_lossy().to_string())
-            .expect("Subject creation should succeed");
+        let subject = Subject::new(SubjectOpts {
+            input: file_path.to_string_lossy().into(),
+            ..Default::default()
+        })
+        .expect("Subject creation should succeed");
 
         // Check that the subject has the expected properties
         assert!(subject.remote.is_none());
@@ -116,7 +153,10 @@ mod tests {
     #[test]
     fn test_subject_with_nonexistent_path() {
         // Try to create a subject with a path that doesn't exist
-        let result = Subject::new("/path/that/does/not/exist".to_string());
+        let result = Subject::new(SubjectOpts {
+            input: "/path/that/does/not/exist".into(),
+            ..Default::default()
+        });
 
         // Check that we get a PathNotFound error
         assert!(result.is_err());
@@ -134,7 +174,10 @@ mod tests {
         unsafe { std::env::set_var("XDG_CACHE_HOME", cache_path) };
 
         // Try to create a subject with a malformed URL (missing owner)
-        let result = Subject::new("https://github.com/malformed".to_string());
+        let result = Subject::new(SubjectOpts {
+            input: "https://github.com/malformed".into(),
+            ..Default::default()
+        });
 
         // Check that we get an InvalidArgument error
         assert!(result.is_err());
