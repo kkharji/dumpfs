@@ -1,5 +1,5 @@
 /// Specifies the desired output format for the filesystem tree.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, clap::ValueEnum)]
 pub enum FsWriteFormat {
     /// Markdown format (`.md`)
     #[default]
@@ -22,33 +22,34 @@ impl FsWriteFormat {
 }
 
 /// Configuration options controlling formatter behavior.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, clap::Args)]
 pub struct FsFmtOpts {
     /// Output format to generate.
+    #[arg(short = 'f', long, value_enum, default_value_t = FsWriteFormat::Md)]
     pub format: FsWriteFormat,
-    /// Maximum line width for formatted output (guideline, not strictly enforced everywhere).
-    pub max_width: usize,
-    /// Whether to include file/directory metadata comments or attributes.
-    pub show_metadata: bool,
     /// Whether to show Unix permission bits (within metadata).
+    #[arg(short = 'p', long, default_value_t = false)]
     pub show_permissions: bool,
     /// Whether to show file sizes (within metadata).
+    #[arg(short = 's', long, default_value_t = false)]
     pub show_size: bool,
     /// Whether to show modification times (within metadata).
+    #[arg(short = 'm', long, default_value_t = false)]
     pub show_modified: bool,
-    /// Whether to show symlink target paths clearly.
-    pub show_symlink_targets: bool,
-    /// Whether to exclude file contents from output (e.g., for structure-only views).
+    /// Whether to exclude file contents from output (e.g., for structure-only views). Controller via scanner skip-content
+    #[arg(skip)]
     pub omit_file_contents: bool,
-    /// Whether to exclude file contents from output (e.g., for structure-only views).
-    pub include_dir_sections: bool,
     /// Whether to include a tree outline of directory structure at the beginning
+    #[arg(short = 't', long, default_value_t = false)]
     pub include_tree_outline: bool,
     /// Whether to ensure that output format is parsable for given schema
+    #[arg(long, default_value_t = false)]
     pub parsable_format: bool,
     /// Whether to omit custom summary for llms
+    #[arg(long, default_value_t = false)]
     pub omit_summary: bool,
-    /// Whether to omit custom summary for llms
+    /// Whether to include source details in output
+    #[arg(short = 'l', long, default_value_t = false)]
     pub include_source_details: bool,
 }
 
@@ -56,14 +57,10 @@ impl Default for FsFmtOpts {
     fn default() -> Self {
         FsFmtOpts {
             format: FsWriteFormat::default(),
-            max_width: 100,
-            show_metadata: true,
             show_permissions: false,
             show_size: true,
             show_modified: true,
-            show_symlink_targets: true,
             omit_file_contents: false,
-            include_dir_sections: false,
             include_tree_outline: true,
             parsable_format: false,
             omit_summary: false,

@@ -23,9 +23,6 @@ impl<'a> FsTextFmt<'a> {
     }
 
     pub fn format_metadata(&self, meta: &nodes::FsMetadata) -> String {
-        if !self.opts.show_metadata {
-            return String::new();
-        }
         let mut parts = Vec::new();
         if self.opts.show_permissions {
             // Simple octal representation
@@ -87,11 +84,7 @@ impl<'a> FsTextFmt<'a> {
                 nodes::FsNode::File(f) => writeln!(writer, "{}", f.name)?,
                 nodes::FsNode::Binary(b) => writeln!(writer, "{} [Binary]", b.name)?,
                 nodes::FsNode::Symlink(s) => {
-                    let target_info = if self.opts.show_symlink_targets {
-                        format!(" -> {}", s.target)
-                    } else {
-                        String::new()
-                    };
+                    let target_info = format!(" -> {}", s.target);
                     writeln!(writer, "{} [Symlink]{}", s.name, target_info)?;
                 }
                 _ => {}

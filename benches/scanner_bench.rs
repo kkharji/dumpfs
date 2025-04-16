@@ -55,16 +55,16 @@ fn get_scanner_configs() -> Vec<(&'static str, FsScannerOpts)> {
         (
             "NoContent",
             FsScannerOpts {
-                read_content: false,
+                skip_content: true,
                 ..Default::default()
             },
         ),
         (
             "NoGitignore",
             FsScannerOpts {
-                respect_gitignore: false,
-                respect_git_global: false,
-                respect_git_exclude: false,
+                no_gitignore: true,
+                no_git_global: true,
+                no_git_exclude: true,
                 ..Default::default()
             },
         ),

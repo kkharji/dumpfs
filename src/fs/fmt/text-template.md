@@ -1,5 +1,4 @@
-<codebase
-  name="{{ root.name }}"
+<codebase name="{{ root.name }}"
   {%- if opts.include_source_details -%}
   path_to_codebase="{{ root.path.display() }}"
   {%- endif -%}
@@ -35,6 +34,7 @@ This artifact represents a structured abstraction of the entire codebase. It is 
 ```
 
 {%- endif %}
+{%- if !opts.omit_file_contents -%}
 
 ## File Contents
 {% for file in root.get_files() %}
@@ -54,4 +54,5 @@ This artifact represents a structured abstraction of the entire codebase. It is 
 {%- else %}
 {% endmatch %}
 {%- endfor %}
+{%- endif %}
 </codebase> <!-- END OF `{{ root.name }}` CODEBASE-->

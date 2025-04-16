@@ -399,9 +399,9 @@ impl FsScanner {
 
         let mut walker_builder = WalkBuilder::new(&*root); // Deref Arc<PathBuf> to get &Path
         walker_builder
-            .standard_filters(opts.respect_gitignore)
-            .git_global(opts.respect_git_global)
-            .git_exclude(opts.respect_git_exclude)
+            .standard_filters(!opts.no_gitignore)
+            .git_global(!opts.no_git_global)
+            .git_exclude(!opts.no_git_exclude)
             .follow_links(opts.follow_symlinks)
             .max_depth(opts.max_depth)
             .threads(opts.num_walker_threads.unwrap_or_else(num_cpus::get))
@@ -906,7 +906,7 @@ impl FsScanner {
                     }
 
                     // Attempt to read content if enabled, not too large, and potentially non-empty
-                    if opts.read_content && !is_too_large {
+                    if !opts.skip_content && !is_too_large {
                         // Handle zero-byte files explicitly as empty content
                         if file_metadata.size == 0 {
                             content = Some(String::new());
@@ -1729,7 +1729,7 @@ mod tests {
         let temp_dir = create_test_environment()?;
         let path = temp_dir.path();
         let opts = FsScannerOpts {
-            respect_gitignore: false,
+            no_gitignore: true,
             ..Default::default()
         };
         let output = run_scan(path, opts)?;
@@ -1746,7 +1746,7 @@ mod tests {
         let opts = FsScannerOpts {
             ignore_patterns: vec!["*.py".to_string(), "ignored.txt".to_string()],
             include_patterns: vec!["**/*.txt".to_string()], // Only .txt files
-            respect_gitignore: false,
+            no_gitignore: true,
             ..Default::default()
         };
         let output = run_scan(path, opts)?;
@@ -1765,7 +1765,7 @@ mod tests {
         let temp_dir = create_test_environment()?;
         let path = temp_dir.path();
         let opts = FsScannerOpts {
-            read_content: false,
+            skip_content: true,
             ..Default::default()
         };
         let output = run_scan(path, opts)?;
@@ -1859,7 +1859,7 @@ mod tests {
             channel_capacity: 5,            // Smaller channel to increase backpressure
             num_processor_threads: Some(1), // Slow processing
             num_walker_threads: Some(4),    // Fast walking
-            read_content: true,
+            skip_content: false,
             ..Default::default()
         };
 

@@ -30,6 +30,7 @@ bytecount = "0.6"
 memchr = "2"
 chrono = "0.4.40"
 askama = { version = "0.13.0", features = ["derive"] }
+clap = { version = "4.5.36", features = ["derive"] }
 
 
 [dev-dependencies]
