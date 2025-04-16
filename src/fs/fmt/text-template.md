@@ -1,10 +1,10 @@
-<codebase name="{{ root.name }}"
+<codebase name="{{ root.title() }}"
   {%- if opts.include_source_details -%}
   path_to_codebase="{{ root.path.display() }}"
   {%- endif -%}
 >
 
-# CODEBASE CONTENT: {{ root.name }}
+# CODEBASE CONTENT: {{ root.title() }}
 {%- if !opts.omit_summary %}
 
 ## Purpose
@@ -22,7 +22,7 @@ This artifact represents a structured abstraction of the entire codebase. It is 
 
 {%- if opts.include_tree_outline %}
 
-## Directory outline Outline
+## Directory Outline
 
 ```bash
 {% match get_tree_outline() %}

@@ -54,6 +54,42 @@ impl FsDirectoryNode {
             }
         }
     }
+    /// Constructs a title by traversing up to git root and combining repo name with the relative path
+    /// For example, for /path/to/myrepo/src/object it returns "myrepo's src/object"
+    pub fn title(&self) -> String {
+        let mut path = self.path.as_path();
+        // Cache the .git dir name to avoid repeated string creation
+        let git_dir = ".git";
+
+        // Find git root using backward traversal
+        while let Some(parent) = path.parent() {
+            if parent.join(git_dir).is_dir() {
+                // Get repo name efficiently
+                let repo_name = parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("repo");
+
+                // Get relative path from git root to current directory
+                return match self.path.strip_prefix(parent) {
+                    Ok(rel_path) => {
+                        let rel_path_str = rel_path.to_str().unwrap_or(&self.name);
+                        // Avoid unnecessary string allocations by checking emptiness first
+                        if rel_path_str.is_empty() {
+                            format!("{}'s {}", repo_name, self.name)
+                        } else {
+                            format!("{}'s {}", repo_name, rel_path_str)
+                        }
+                    }
+                    Err(_) => format!("{}'s {}", repo_name, self.name),
+                };
+            }
+            path = parent;
+        }
+
+        // Not in a git repo - avoid clone if possible by returning reference
+        self.name.to_string()
+    }
 }
 
 /// Represents a regular file identified as likely text-based.

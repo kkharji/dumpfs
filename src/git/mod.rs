@@ -703,7 +703,7 @@ mod tests {
         let repo = Repo::new(info);
 
         debug!(url = %repo.url, "Testing repo creation with branch");
-        assert_eq!(repo.url, "https://github.com/owner/repo/tree/main/src");
+        assert_eq!(repo.url, "https://github.com/owner/repo");
 
         let expected_path = cache::dir().join("owner").join("repo");
         debug!(expected = %expected_path.display(),

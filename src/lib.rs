@@ -6,5 +6,5 @@ mod remote;
 mod subject;
 
 pub use error::*;
-pub use fs::{FsFmtOpts, FsScanOutput, FsScanner, FsScannerOpts};
+pub use fs::{FsFmtOpts, FsScanOutput, FsScanner, FsScannerOpts, FsWriteFormat};
 pub use subject::{Subject, SubjectOpts};

@@ -138,7 +138,7 @@ mod tests {
 
         // Create a subject with a remote URL
         let subject = Subject::new(SubjectOpts {
-            input: "https://github.com/owner/repo".into(),
+            input: "https://github.com/dtolnay/anyhow".into(),
             ..Default::default()
         })
         .expect("Subject creation should succeed");
@@ -146,11 +146,11 @@ mod tests {
         // Check that the subject has the expected properties
         assert!(subject.remote.is_some());
         let remote = subject.remote.unwrap();
-        assert_eq!(remote.owner.as_str(), "owner");
-        assert_eq!(remote.name.as_str(), "repo");
+        assert_eq!(remote.owner.as_str(), "dtolnay");
+        assert_eq!(remote.name.as_str(), "anyhow");
 
         // Check that the cache directory was created
-        let expected_path = cache_path.join(format!("{}/owner/repo", cache::prefix()));
+        let expected_path = cache_path.join(format!("{}/dtolnay/anyhow", cache::prefix()));
         assert_eq!(subject.root, expected_path);
 
         // Cleanup
