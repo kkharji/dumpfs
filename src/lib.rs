@@ -5,6 +5,7 @@ mod git;
 mod remote;
 mod subject;
 
+pub mod clipboard;
 pub use error::*;
 pub use fs::{FsFmtOpts, FsScanOutput, FsScanner, FsScannerOpts, FsWriteFormat};
 pub use subject::{Subject, SubjectOpts};

@@ -27,6 +27,14 @@ pub struct Cli {
 
     #[command(flatten)]
     pub fmt_opts: FsFmtOpts,
+
+    /// Copy the output to the system clipboard
+    #[arg(long)]
+    pub clip: bool,
+
+    /// Print the output directly to standard output
+    #[arg(long)]
+    pub stdout: bool,
 }
 
 pub fn main() -> Result<()> {
@@ -117,20 +125,46 @@ pub fn main() -> Result<()> {
         r.finish_and_clear();
     }
 
-    // Handle output
-    match cli.output {
-        Some(output_path) => {
-            // Save to file
-            subject.llmtext_save(output_path, &output.root, cli.fmt_opts)?;
-            if cli.verbose {
-                println!("Dump saved successfully!");
+    // Print to stdout
+    let mut buf = String::new();
+
+    let ext = cli.fmt_opts.format.extension();
+    let output_path = cli.output.as_ref().map(|p| {
+        p.extension()
+            .is_none()
+            .then(|| p.with_extension(ext))
+            .unwrap_or(p.into())
+    });
+
+    // Generate the output buffer if needed for stdout, clipboard, or file output
+    if cli.stdout || cli.clip || cli.output.is_some() {
+        subject.llmtext_to(&mut buf, &output.root, cli.fmt_opts)?;
+    }
+
+    // Print to stdout if requested
+    if cli.stdout {
+        println!("{}", buf);
+    }
+
+    // Also copy to clipboard if requested
+    if cli.clip {
+        match clipboard::copy_to_clipboard(&buf) {
+            Ok(_) => {
+                if cli.verbose {
+                    eprintln!("Output copied to clipboard successfully.");
+                }
+            }
+            Err(e) => {
+                eprintln!("Failed to copy output to clipboard: {}", e);
             }
         }
-        None => {
-            // Print to stdout
-            let mut buf = String::new();
-            subject.llmtext_to(&mut buf, &output.root, cli.fmt_opts)?;
-            print!("{buf}");
+    }
+
+    if let Some(ref output_path) = output_path {
+        std::fs::write(output_path, buf).expect("Failed to write output file");
+
+        if cli.verbose {
+            println!("Dump saved successfully!");
         }
     }
 
@@ -141,7 +175,22 @@ pub fn main() -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::Path;
     use tempfile::tempdir;
+
+    /// Helper function to create a Cli instance for testing purposes.
+    fn create_test_cli(input_path: &Path, output_path: Option<PathBuf>) -> Cli {
+        Cli {
+            input: input_path.to_string_lossy().to_string(),
+            output: output_path,
+            verbose: false,
+            no_progress: true, // Always disable progress for tests
+            scanner_opts: FsScannerOpts::default(),
+            fmt_opts: FsFmtOpts::default(),
+            clip: false, // Default to no clipping for tests unless overridden
+            stdout: false,
+        }
+    }
 
     /// Demonstrates basic CLI usage with default options
     #[test]
@@ -155,14 +204,7 @@ mod tests {
         )
         .expect("Failed to write test file");
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true, // Disable progress for testing
-            scanner_opts: FsScannerOpts::default(),
-            fmt_opts: FsFmtOpts::default(),
-        };
+        let cli = create_test_cli(temp_dir.path(), None);
 
         let mut scanner_opts = cli.scanner_opts.clone();
         scanner_opts.post_process();
@@ -208,14 +250,7 @@ mod tests {
         )
         .expect("Failed to write test file");
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts: FsScannerOpts::default(),
-            fmt_opts: FsFmtOpts::default(),
-        };
+        let cli = create_test_cli(temp_dir.path(), None);
 
         let subject = Subject::new(SubjectOpts {
             input: cli.input.clone(),
@@ -229,18 +264,12 @@ mod tests {
     #[test]
     fn test_markdown_output() {
         let (temp_dir, subject) = setup_test_env();
-        let fmt_opts = FsFmtOpts::default();
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.fmt_opts = FsFmtOpts::default(); // Ensure default format
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts: FsScannerOpts::default(),
-            fmt_opts,
-        };
-
-        let output = subject.scan(cli.scanner_opts).expect("Scan should succeed");
+        let output = subject
+            .scan(cli.scanner_opts.clone())
+            .expect("Scan should succeed");
 
         let mut md_output = String::new();
         subject
@@ -262,16 +291,12 @@ mod tests {
             ..FsFmtOpts::default()
         };
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts: FsScannerOpts::default(),
-            fmt_opts,
-        };
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.fmt_opts = fmt_opts;
 
-        let output = subject.scan(cli.scanner_opts).expect("Scan should succeed");
+        let output = subject
+            .scan(cli.scanner_opts.clone())
+            .expect("Scan should succeed");
 
         let mut xml_output = String::new();
         subject
@@ -293,16 +318,12 @@ mod tests {
             ..FsFmtOpts::default()
         };
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts: FsScannerOpts::default(),
-            fmt_opts,
-        };
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.fmt_opts = fmt_opts;
 
-        let output = subject.scan(cli.scanner_opts).expect("Scan should succeed");
+        let output = subject
+            .scan(cli.scanner_opts.clone())
+            .expect("Scan should succeed");
 
         let mut json_output = String::new();
         subject
@@ -343,14 +364,8 @@ mod tests {
             ..FsScannerOpts::default()
         };
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts,
-            fmt_opts: FsFmtOpts::default(),
-        };
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.scanner_opts = scanner_opts;
 
         let subject = Subject::new(SubjectOpts {
             input: cli.input.clone(),
@@ -392,14 +407,8 @@ mod tests {
             ..FsScannerOpts::default()
         };
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts,
-            fmt_opts: FsFmtOpts::default(),
-        };
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.scanner_opts = scanner_opts;
 
         let subject = Subject::new(SubjectOpts {
             input: cli.input.clone(),
@@ -432,18 +441,10 @@ mod tests {
 
         // Test with max depth
 
-        let scanner_opts = FsScannerOpts {
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.scanner_opts = FsScannerOpts {
             max_depth: Some(1),
             ..FsScannerOpts::default()
-        };
-
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts,
-            fmt_opts: FsFmtOpts::default(),
         };
 
         let subject = Subject::new(SubjectOpts {
@@ -490,14 +491,8 @@ mod tests {
             include_tree_outline: true,
             ..Default::default()
         };
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts: FsScannerOpts::default(),
-            fmt_opts,
-        };
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.fmt_opts = fmt_opts;
 
         let subject = Subject::new(SubjectOpts {
             input: cli.input.clone(),
@@ -528,14 +523,9 @@ mod tests {
             ..Default::default()
         };
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts,
-            fmt_opts,
-        };
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.scanner_opts = scanner_opts;
+        cli.fmt_opts = fmt_opts;
 
         let subject = Subject::new(SubjectOpts {
             input: cli.input.clone(),
@@ -571,14 +561,7 @@ mod tests {
         )
         .expect("Failed to write test file");
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: Some(output_path.clone()),
-            verbose: false,
-            no_progress: true,
-            scanner_opts: FsScannerOpts::default(),
-            fmt_opts: FsFmtOpts::default(),
-        };
+        let cli = create_test_cli(temp_dir.path(), Some(output_path.clone()));
 
         let subject = Subject::new(SubjectOpts {
             input: cli.input.clone(),
@@ -719,14 +702,9 @@ mod tests {
             ..FsFmtOpts::default()
         };
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts,
-            fmt_opts,
-        };
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.scanner_opts = scanner_opts;
+        cli.fmt_opts = fmt_opts;
 
         let result = run_cli(cli).expect("CLI run should succeed");
         assert!(
@@ -745,14 +723,9 @@ mod tests {
             ..FsScannerOpts::default()
         };
 
-        let cli = Cli {
-            input: temp_dir.path().to_string_lossy().to_string(),
-            output: None,
-            verbose: false,
-            no_progress: true,
-            scanner_opts,
-            fmt_opts: FsFmtOpts::default(),
-        };
+        let mut cli = create_test_cli(temp_dir.path(), None);
+        cli.scanner_opts = scanner_opts;
+        // Use default fmt_opts from create_test_cli
 
         let result = run_cli(cli).expect("CLI run should succeed");
         assert!(
