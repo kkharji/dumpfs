@@ -44,7 +44,7 @@ impl RemoteInfo {
             branch: extract_branch(&url),
             blob,
             tree,
-            url,
+            url: extract_cloneable_url(&url),
         })
     }
 
@@ -65,6 +65,17 @@ fn extract_clean_url(input: &str) -> String {
                 .map(ToOwned::to_owned)
                 .unwrap_or(u)
         })
+}
+
+fn extract_cloneable_url(clean_url: &str) -> String {
+    // Get the parts before any of the known path indicators
+    for pattern in ["/tree/", "/blob/", "/src/"] {
+        if let Some(idx) = clean_url.find(pattern) {
+            return clean_url[..idx].to_string();
+        }
+    }
+
+    clean_url.to_string()
 }
 
 fn extract_parts(url: &str) -> Vec<&str> {
@@ -146,6 +157,55 @@ mod tests {
     use crate::error::Error;
 
     #[test]
+    fn test_extract_cloneable_url() {
+        let extract_cloneable_url = |url: &str| extract_cloneable_url(&extract_clean_url(url));
+
+        // Test with GitHub URLs
+        assert_eq!(
+            extract_cloneable_url("https://github.com/owner/repo"),
+            "https://github.com/owner/repo"
+        );
+        assert_eq!(
+            extract_cloneable_url("https://github.com/owner/repo/tree/main"),
+            "https://github.com/owner/repo"
+        );
+        assert_eq!(
+            extract_cloneable_url("https://github.com/owner/repo/tree/main/src"),
+            "https://github.com/owner/repo"
+        );
+        assert_eq!(
+            extract_cloneable_url("https://github.com/owner/repo/blob/main/src/lib.rs"),
+            "https://github.com/owner/repo"
+        );
+        assert_eq!(
+            extract_cloneable_url("https://github.com/owner/repo/tree/feature/new-api/src"),
+            "https://github.com/owner/repo"
+        );
+
+        // Test with SSH URL conversion
+        assert_eq!(
+            extract_cloneable_url("git@github.com:owner/repo.git"),
+            "https://github.com/owner/repo"
+        );
+
+        // Test with query parameters
+        assert_eq!(
+            extract_cloneable_url("https://github.com/owner/repo?query=value"),
+            "https://github.com/owner/repo"
+        );
+
+        // Test with other git hosting services
+        assert_eq!(
+            extract_cloneable_url("https://gitlab.com/owner/repo/tree/main"),
+            "https://gitlab.com/owner/repo"
+        );
+        assert_eq!(
+            extract_cloneable_url("https://bitbucket.org/owner/repo/src/master"),
+            "https://bitbucket.org/owner/repo"
+        );
+    }
+
+    #[test]
     fn test_https_url() {
         let info = RemoteInfo::new("https://github.com/owner/repo".to_string()).unwrap();
         assert_eq!(info.url, "https://github.com/owner/repo");
@@ -171,7 +231,7 @@ mod tests {
     fn test_url_with_tree() {
         let info =
             RemoteInfo::new("https://github.com/owner/repo/tree/main/src".to_string()).unwrap();
-        assert_eq!(info.url, "https://github.com/owner/repo/tree/main/src");
+        assert_eq!(info.url, "https://github.com/owner/repo");
         assert_eq!(info.name, "repo");
         assert_eq!(info.owner, "owner");
         assert_eq!(info.branch, Some("main".to_string()));
@@ -184,10 +244,7 @@ mod tests {
         let info =
             RemoteInfo::new("https://github.com/owner/repo/blob/main/src/lib.rs".to_string())
                 .unwrap();
-        assert_eq!(
-            info.url,
-            "https://github.com/owner/repo/blob/main/src/lib.rs"
-        );
+        assert_eq!(info.url, "https://github.com/owner/repo");
         assert_eq!(info.name, "repo");
         assert_eq!(info.owner, "owner");
         assert_eq!(info.branch.as_deref(), Some("main"));
@@ -201,10 +258,7 @@ mod tests {
             "https://github.com/owner/repo/tree/main/src/utils/helpers".to_string(),
         )
         .unwrap();
-        assert_eq!(
-            info.url,
-            "https://github.com/owner/repo/tree/main/src/utils/helpers"
-        );
+        assert_eq!(info.url, "https://github.com/owner/repo");
         assert_eq!(info.name, "repo");
         assert_eq!(info.owner, "owner");
         assert_eq!(info.branch, Some("main".to_string()));
@@ -218,10 +272,7 @@ mod tests {
         let info =
             RemoteInfo::new("https://github.com/owner/repo/tree/feature/new-api/src".to_string())
                 .unwrap();
-        assert_eq!(
-            info.url,
-            "https://github.com/owner/repo/tree/feature/new-api/src"
-        );
+        assert_eq!(info.url, "https://github.com/owner/repo");
         assert_eq!(info.name, "repo");
         assert_eq!(info.owner, "owner");
         assert_eq!(info.branch, Some("feature/new-api".to_string()));

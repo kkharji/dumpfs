@@ -200,15 +200,9 @@ impl Repo {
         let repo_result = builder.clone(&self.info.url, &self.root).map_err(|e| {
             error!(error = %e, "Clone failed");
             if let Some(branch) = &self.info.branch {
-                GitError::CloneError(format!(
-                    "Failed to clone repository {} at branch {}: {}",
-                    self.info.url, branch, e
-                ))
+                GitError::CloneError(format!("{} at branch {}: {}", self.info.url, branch, e))
             } else {
-                GitError::CloneError(format!(
-                    "Failed to clone repository {}: {}",
-                    self.info.url, e
-                ))
+                GitError::CloneError(format!("{}: {}", self.info.url, e))
             }
         });
 
