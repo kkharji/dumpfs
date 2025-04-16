@@ -46,8 +46,8 @@ impl Default for FsFmtOpts {
         FsFmtOpts {
             format: FsWriteFormat::default(),
             max_width: 100,
-            show_metadata: false,
-            show_permissions: true,
+            show_metadata: true,
+            show_permissions: false,
             show_size: true,
             show_modified: true,
             show_symlink_targets: true,

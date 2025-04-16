@@ -28,6 +28,34 @@ pub struct FsDirectoryNode {
     pub contents: Vec<FsNode>,
 }
 
+impl FsDirectoryNode {
+    /// Recursively collects all file nodes from this directory and its subdirectories into a flat list.
+    ///
+    /// # Returns
+    ///
+    /// A vector containing all `FsFileNode` instances in the directory tree.
+    pub fn get_files(&self) -> Vec<&FsFileNode> {
+        let mut files = Vec::new();
+        self.collect_files_recursive(&mut files);
+        files
+    }
+
+    /// Helper method for the recursive file collection.
+    fn collect_files_recursive<'a>(&'a self, files: &mut Vec<&'a FsFileNode>) {
+        for node in &self.contents {
+            match node {
+                FsNode::Directory(dir) => {
+                    dir.collect_files_recursive(files);
+                }
+                FsNode::File(file_node) => {
+                    files.push(file_node);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Represents a regular file identified as likely text-based.
 #[derive(Debug, Clone)]
 pub struct FsFileNode {
@@ -37,6 +65,16 @@ pub struct FsFileNode {
     pub content: Option<String>,
     pub lines: Option<usize>,
     pub chars: Option<usize>,
+}
+
+impl FsFileNode {
+    /// Returns the file extension, if any, without the leading dot
+    pub fn extension(&self) -> &str {
+        self.path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("txt")
+    }
 }
 
 /// Represents a regular file identified as likely binary.
