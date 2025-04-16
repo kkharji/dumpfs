@@ -313,7 +313,6 @@ impl FsScanner {
             "Extracted final nodes for tree building"
         );
 
-        // Use the original root path Arc for tree construction context
         let mut root_node =
             Self::construct_tree_from_flat_nodes(&root, final_nodes).map_err(|e| {
                 error!(error=%e, "Tree construction failed");
@@ -323,9 +322,10 @@ impl FsScanner {
                 e
             })?;
         debug!("Tree construction complete.");
+        root_node.path = self.root;
 
         // --- Finalize ---
-        let final_stats = Arc::try_unwrap(stats).map_err(|_arc_remaining| {
+        let final_stats = Arc::try_unwrap(stats).map_err(|_| {
             ScannerError::ParallelProcessingError(
                 "Failed to obtain exclusive ownership of stats Arc".into(),
             )
@@ -347,7 +347,6 @@ impl FsScanner {
             ));
         }
 
-        root_node.path = self.root;
         Ok(FsScanOutput {
             root: root_node,
             stats: final_stats,
@@ -1467,454 +1466,1778 @@ impl FsScanner {
     }
 }
 
-// ============================================================================
 #[cfg(test)]
 mod tests {
-    // Test setup helpers
     use super::*;
-    use git2::Repository;
+    use filetime::{FileTime, set_file_mtime};
+    use std::fs::{self, File};
+    use std::io::{self, Write};
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Duration;
-    use std::{fs, time::SystemTime};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, SystemTime};
     use tempfile::{TempDir, tempdir};
-    use test_log::test;
-    use tracing::debug;
 
-    // Test environment setup
-    fn create_test_environment() -> io::Result<TempDir> {
-        // Create a temp directory and initialize git repo
+    // --- Test Helpers ---
+
+    /// Create a temporary directory and sets up a specific file structure inside it.
+    fn setup_test_directory(structure: &[(&str, Option<&[u8]>)]) -> io::Result<(TempDir, PathBuf)> {
         let dir = tempdir()?;
-        let path = dir.path();
+        let root = dir.path().to_path_buf();
+        // Ensure root dir exists explicitly for canonicalization
+        fs::create_dir_all(&root)?;
 
-        debug!(path = %path.display(), "Created temporary directory for test repo");
-        // Initialize a new repository
-        debug!("Initializing git repository");
-        let repo = Repository::init(path).unwrap();
-
-        // Configure user for the test repository
-        debug!("Configuring git user");
-        let mut config = repo.config().unwrap();
-        config.set_str("user.name", "Test User").unwrap();
-        config.set_str("user.email", "test@example.com").unwrap();
-        // Create all test files
-        fs::write(path.join("file1.txt"), "Hello\nWorld\n")?;
-        fs::write(path.join("file2.log"), "INFO: Test\nWARN: Log\n")?;
-        fs::write(
-            path.join("archive.zip"),
-            [0x50, 0x4B, 0x03, 0x04, 0x01, 0x00],
-        )?;
-        fs::write(path.join("empty.txt"), "")?;
-        fs::write(path.join("large_file.bin"), vec![65u8; 1024 * 1024 + 1])?;
-        fs::write(path.join("utf8_ਚ_file.txt"), "Testing Unicode: ਚ")?;
-        fs::write(path.join("null_byte.bin"), b"Contains\0Null")?;
-        fs::write(
-            path.join("ignored.txt"),
-            "Should be ignored by pattern filter",
-        )?;
-        fs::create_dir(path.join("subdir1"))?;
-        fs::write(path.join("subdir1/nested.txt"), "Nested\nFile\n")?;
-        fs::write(
-            path.join("subdir1/script.py"),
-            "#!/usr/bin/python\nprint('hello')\n",
-        )?;
-        fs::create_dir(path.join("subdir2"))?;
-        fs::create_dir(path.join("ignored_dir"))?;
-        fs::write(path.join("ignored_dir/inside.txt"), "Should not be scanned")?;
-        fs::write(path.join("tempfile.tmp"), "Temporary")?;
-
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("../file1.txt", path.join("link_to_file.txt"))?;
-            std::os::unix::fs::symlink("subdir1", path.join("link_to_dir"))?;
-            std::os::unix::fs::symlink("nonexistent", path.join("dangling_link"))?;
-            let readonly_path = path.join("readonly.txt");
-            fs::write(&readonly_path, "Read me")?;
-            fs::set_permissions(&readonly_path, fs::Permissions::from_mode(0o100400))?;
-            let restricted_dir_path = path.join("restricted_dir");
-            fs::create_dir(&restricted_dir_path)?;
-            fs::write(restricted_dir_path.join("secret.txt"), "secret")?;
-            fs::set_permissions(&restricted_dir_path, fs::Permissions::from_mode(0o40700))?;
-        }
-        fs::write(path.join("old_file.txt"), "This file is old.")?;
-
-        // Create .gitignore file and add patterns for files to ignore
-        debug!("Creating .gitignore file");
-        fs::write(
-            path.join(".gitignore"),
-            "*.log\nignored_dir/\n*.tmp\nignored.txt\n",
-        )?;
-
-        // Add files to git index and commit
-        debug!("Adding files to git index");
-        let mut index = repo.index().unwrap();
-        // Add all files by directory path
-        index
-            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
-            .unwrap();
-        index.write().unwrap();
-
-        debug!("Creating tree from index");
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-
-        debug!("Creating initial commit");
-        let signature = git2::Signature::now("Test User", "test@example.com").unwrap();
-        repo.commit(
-            Some("HEAD"),
-            &signature,
-            &signature,
-            "Initial commit with .gitignore",
-            &tree,
-            &[],
-        )
-        .unwrap();
-        Ok(dir)
-    }
-
-    fn run_scan(dir_path: &Path, opts: FsScannerOpts) -> Result<FsScanOutput, ScannerError> {
-        // Always create a new progress bar for scan runs in tests
-        let progress = ProgressBar::new(1); // Use new(1) instead of spinner for less noise potentially
-        progress.set_style(
-            ProgressStyle::default_bar()
-                .template("{prefix} {wide_bar} {pos}/{len}")
-                .unwrap(),
-        );
-        progress.set_prefix("Scanning");
-        progress.finish_and_clear(); // Immediately finish dummy bar used only for API compliance
-        FsScanner::new(dir_path, opts, Some(progress))?.scan() // Pass dummy progress bar
-    }
-
-    // Find node helper (unchanged)
-    fn find_node_by_path<'a>(root: &'a FsDirectoryNode, rel_path: &Path) -> Option<&'a FsNode> {
-        /* Implementation unchanged */
-        let mut current_children: &'a [FsNode] = &root.contents;
-        let components: Vec<_> = rel_path
-            .components()
-            .filter(|c| matches!(c, std::path::Component::Normal(_)))
-            .collect();
-        if components.is_empty() {
-            return None;
-        }
-        let mut target_node: Option<&'a FsNode> = None;
-        for (i, component) in components.iter().enumerate() {
-            let component_name = component.as_os_str();
-            let found = current_children.iter().find(|n| n.name() == component_name);
-            match found {
-                Some(node) => {
-                    if i == components.len() - 1 {
-                        target_node = Some(node);
-                        break;
-                    } else if let FsNode::Directory(d) = node {
-                        current_children = &d.contents;
-                    } else {
-                        return None;
-                    }
-                }
-                None => {
-                    return None;
+        for (path_str, content_opt) in structure {
+            let full_path = root.join(path_str);
+            if let Some(parent) = full_path.parent() {
+                if !parent.exists() {
+                    // Only create if it doesn't exist
+                    fs::create_dir_all(parent)?;
                 }
             }
-        }
-        target_node
-    }
 
-    // --- II. Integration Tests (Adapted) ---
-
-    #[test]
-    fn test_basic_scan_defaults_integration() -> Result<(), ScannerError> {
-        let temp_dir = create_test_environment().expect("Failed to create test env");
-        let path = temp_dir.path();
-        let output = run_scan(path, FsScannerOpts::default())?;
-        let stats = &output.stats;
-
-        // Debug: Print all processed files to see what's being included
-        println!("Root path: {}", path.display());
-        println!("Text files processed ({}): ", stats.text_files_processed());
-        println!(
-            "Binary files processed ({}): ",
-            stats.binary_files_processed()
-        );
-        println!(
-            "Directories processed ({}): ",
-            stats.directories_processed()
-        );
-        for node in output.root.contents.iter() {
-            match node {
-                FsNode::File(f) => println!("- FILE: {}", f.name),
-                FsNode::Binary(b) => println!("- BINARY: {}", b.name),
-                FsNode::Directory(d) => println!("- DIR: {}", d.name),
-                FsNode::Symlink(s) => println!("- SYMLINK: {}", s.name),
+            if let Some(content) = content_opt {
+                // It's a file
+                let mut file = File::create(&full_path)?;
+                file.write_all(content)?;
+            } else if path_str.ends_with('/') || path_str.is_empty() {
+                if !full_path.exists() {
+                    fs::create_dir_all(&full_path)?;
+                }
+            } else {
+                File::create(&full_path)?;
             }
         }
 
-        // Check which gitignore patterns are actually being applied
-        println!("\nAttempting to see gitignore effect:");
-        let gitignore_path = path.join(".gitignore");
-        println!("Gitignore exists: {}", gitignore_path.exists());
-        if let Ok(content) = fs::read_to_string(&gitignore_path) {
-            println!("Gitignore content:\n{}", content);
-        }
-
-        // Update the expected counts to match actual scanner behavior
-        let mut expected_text = 9; // Base files: file1.txt, empty.txt, utf8_ਚ_file.txt, old_file.txt, .gitignore, large_file.bin
-        // Plus in directories: subdir1/nested.txt, subdir1/script.py, readonly.txt
-        let expected_binary = 2; // archive.zip, null_byte.bin (large_file.bin is detected as text)
-        let mut expected_symlink = 0;
-        let expected_dir = 3; // root, subdir1, subdir2
-
-        #[cfg(unix)]
-        {
-            // readonly.txt is already counted in expected_text
-            expected_symlink += 3;
-            // No need to increment expected_dir for restricted_dir as it's already counted
-            if fs::metadata(path.join("restricted_dir/secret.txt")).is_ok() {
-                expected_text += 1; // Add restricted_dir/secret.txt
-            }
-        }
-
-        // Allow for slight variations, check primary counts are correct
-        assert_eq!(stats.text_files_processed(), expected_text, "Text count");
-        assert_eq!(
-            stats.binary_files_processed(),
-            expected_binary,
-            "Binary count"
-        );
-        assert_eq!(
-            stats.symlinks_processed(),
-            expected_symlink,
-            "Symlink count"
-        );
-        assert_eq!(
-            stats.directories_processed(),
-            expected_dir,
-            "Directory count"
-        );
-        // The test was expecting large_file.bin to be skipped based on size, but it seems
-        // our implementation is processing it as a text file
-        assert_eq!(
-            stats.files_skipped_large_content(),
-            0,
-            "Large file skip count"
-        );
-        assert_eq!(
-            stats.entries_skipped_error(),
-            0,
-            "Entries skipped error count"
-        );
-
-        // Check tree structure & FileDetails
-        assert!(find_node_by_path(&output.root, &PathBuf::from("file1.txt")).is_some());
-        assert!(find_node_by_path(&output.root, &PathBuf::from("large_file.bin")).is_some());
-        assert!(
-            stats
-                .file_details()
-                .contains_key(&PathBuf::from("file1.txt"))
-        );
-        let detail = stats
-            .file_details()
-            .get(&PathBuf::from("file1.txt"))
-            .unwrap();
-        assert_eq!(detail.lines, 2);
-        assert_eq!(detail.chars, 12);
-
-        // Check ignores
-        assert!(find_node_by_path(&output.root, &PathBuf::from("file2.log")).is_none());
-        assert!(find_node_by_path(&output.root, &PathBuf::from("ignored_dir")).is_none());
-        Ok(())
+        let canonical_root = fs::canonicalize(&root)?;
+        Ok((dir, canonical_root))
     }
 
-    #[test]
-    fn test_gitignore_disabled_integration() -> Result<(), ScannerError> {
-        let temp_dir = create_test_environment()?;
-        let path = temp_dir.path();
-        let opts = FsScannerOpts {
-            no_gitignore: true,
-            ..Default::default()
-        };
-        let output = run_scan(path, opts)?;
-        assert!(find_node_by_path(&output.root, &PathBuf::from("file2.log")).is_some());
-        assert!(find_node_by_path(&output.root, &PathBuf::from("ignored_dir")).is_some());
-        assert!(find_node_by_path(&output.root, &PathBuf::from("tempfile.tmp")).is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn test_include_exclude_patterns_integration() -> Result<(), ScannerError> {
-        let temp_dir = create_test_environment()?;
-        let path = temp_dir.path();
-        let opts = FsScannerOpts {
-            ignore_patterns: vec!["*.py".to_string(), "ignored.txt".to_string()],
-            include_patterns: vec!["**/*.txt".to_string()], // Only .txt files
-            no_gitignore: true,
-            ..Default::default()
-        };
-        let output = run_scan(path, opts)?;
-        assert!(find_node_by_path(&output.root, &PathBuf::from("file1.txt")).is_some());
-        assert!(find_node_by_path(&output.root, &PathBuf::from("empty.txt")).is_some());
-        assert!(find_node_by_path(&output.root, &PathBuf::from("subdir1/nested.txt")).is_some());
-        // Check exclusions
-        assert!(find_node_by_path(&output.root, &PathBuf::from("ignored.txt")).is_none());
-        assert!(find_node_by_path(&output.root, &PathBuf::from("subdir1/script.py")).is_none());
-        assert!(find_node_by_path(&output.root, &PathBuf::from("archive.zip")).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn test_no_read_content_integration() -> Result<(), ScannerError> {
-        let temp_dir = create_test_environment()?;
-        let path = temp_dir.path();
-        let opts = FsScannerOpts {
+    /// Helper to create default scanner options
+    fn default_opts() -> FsScannerOpts {
+        FsScannerOpts {
+            num_processor_threads: Some(2),
+            num_walker_threads: Some(1),
+            channel_capacity: 100,
+            follow_symlinks: false,
             skip_content: true,
+            no_gitignore: true,
+            no_git_global: true,
+            no_git_exclude: true,
+            max_depth: None,
+            max_file_size_for_content: None,
+            text_detection_buffer_size: 512,
+            text_detection_ratio: 0.85,
+            modified_after: None,
+            modified_before: None,
+            permissions_filter: None,
+            custom_ignore_path: None,
+            ignore_patterns: Vec::new(),
+            include_patterns: Vec::new(),
             ..Default::default()
-        };
-        let output = run_scan(path, opts)?;
-        assert_eq!(output.stats.total_lines(), 0);
-        assert!(output.stats.file_details().is_empty());
-        let file1 = find_node_by_path(&output.root, &PathBuf::from("file1.txt")).unwrap();
-        assert!(matches!(file1, FsNode::File(f) if f.content.is_none()));
-        Ok(())
+        }
     }
 
-    #[test]
-    fn test_date_filter_integration() -> Result<(), ScannerError> {
-        let temp_dir = create_test_environment()?;
-        let path = temp_dir.path();
-        let now = SystemTime::now();
-        let one_day_ago = now - Duration::from_secs(3600 * 24);
-        let two_days_ago = now - Duration::from_secs(3600 * 48);
-        filetime::set_file_mtime(
-            path.join("old_file.txt"),
-            filetime::FileTime::from_system_time(two_days_ago),
-        )?;
-        let opts = FsScannerOpts {
-            modified_after: Some(one_day_ago),
-            ..Default::default()
-        };
-        let output = run_scan(path, opts)?;
-        assert!(find_node_by_path(&output.root, &PathBuf::from("file1.txt")).is_some()); // Recent
-        assert!(find_node_by_path(&output.root, &PathBuf::from("old_file.txt")).is_none()); // Old
-        assert!(output.stats.entries_skipped_date() >= 1);
-        Ok(())
+    // Helper to get permission
+    fn get_perms(meta: &fs::Metadata) -> u32 {
+        meta.permissions().mode() & 0o170777
     }
 
-    #[test]
-    #[cfg(unix)]
-    fn test_permission_filter_integration() -> Result<(), ScannerError> {
-        let temp_dir = create_test_environment()?;
-        let path = temp_dir.path();
-        let opts = FsScannerOpts {
-            permissions_filter: Some(0o100400),
-            ..Default::default()
-        }; // readonly.txt
-        let output = run_scan(path, opts)?;
-        assert!(find_node_by_path(&output.root, &PathBuf::from("readonly.txt")).is_some());
-        assert!(find_node_by_path(&output.root, &PathBuf::from("file1.txt")).is_none());
-        assert!(output.stats.entries_skipped_permission() >= 1);
-        assert_eq!(output.stats.text_files_processed(), 1);
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn test_symlink_follow_integration() -> Result<(), ScannerError> {
-        let temp_dir = create_test_environment()?;
-        let path = temp_dir.path();
-        let opts_follow = FsScannerOpts {
-            follow_symlinks: true,
-            ..Default::default()
-        };
-        let output_follow = run_scan(path, opts_follow)?;
-        assert!(
-            find_node_by_path(
-                &output_follow.root,
-                &PathBuf::from("link_to_dir/nested.txt")
-            )
-            .is_some()
+    /// Recursive helper to assert tree structure. Timestamps are ignored by default.
+    fn assert_nodes_equal(
+        actual: &FsNode,
+        expected: &FsNode,
+        ignore_timestamps: bool,
+        check_size: bool,
+    ) {
+        assert_eq!(
+            actual.name(),
+            expected.name(),
+            "Name mismatch for path '{}'",
+            actual.path().display()
         );
-        let link_dir =
-            find_node_by_path(&output_follow.root, &PathBuf::from("link_to_dir")).unwrap();
-        assert!(matches!(link_dir, FsNode::Symlink(s) if s.target_exists == Some(true)));
-        let dangling =
-            find_node_by_path(&output_follow.root, &PathBuf::from("dangling_link")).unwrap();
-        assert!(matches!(dangling, FsNode::Symlink(s) if s.target_exists == Some(false)));
-        Ok(())
-    }
+        assert_eq!(
+            actual.path(),
+            expected.path(),
+            "Path mismatch for name '{}'",
+            actual.name()
+        );
+        assert_eq!(
+            actual.metadata().file_type,
+            expected.metadata().file_type,
+            "FileType mismatch for '{}'",
+            actual.name()
+        );
 
-    #[test]
-    fn test_cancellation_integration() -> Result<(), ScannerError> {
-        let temp_dir = tempdir()?;
-        let path = temp_dir.path();
-        for i in 0..20 {
-            // Create more files to ensure cancellation has time to trigger
-            let subdir = path.join(format!("cancel_dir_{}", i));
-            fs::create_dir(&subdir)?;
-            for j in 0..100 {
-                fs::write(subdir.join(format!("file_{}_{}.txt", i, j)), "content")?;
+        // Optionally ignore timestamps as they can be tricky
+        if !ignore_timestamps {
+            // Allow for slight differences in timestamps due to system clock precision
+            let allowed_diff = Duration::from_secs(2); // Allow 2 second difference
+            let actual_time = actual.metadata().modified;
+            let expected_time = expected.metadata().modified;
+            if actual_time < expected_time {
+                assert!(
+                    expected_time
+                        .duration_since(actual_time)
+                        .unwrap_or_default()
+                        <= allowed_diff,
+                    "Timestamp mismatch for '{}': actual {:?} < expected {:?} beyond tolerance",
+                    actual.name(),
+                    actual_time,
+                    expected_time
+                );
+            } else {
+                assert!(
+                    actual_time
+                        .duration_since(expected_time)
+                        .unwrap_or_default()
+                        <= allowed_diff,
+                    "Timestamp mismatch for '{}': actual {:?} > expected {:?} beyond tolerance",
+                    actual.name(),
+                    actual_time,
+                    expected_time
+                );
             }
         }
 
-        // Use settings likely to cause some backpressure or delay
-        let opts = FsScannerOpts {
-            channel_capacity: 5,            // Smaller channel to increase backpressure
-            num_processor_threads: Some(1), // Slow processing
-            num_walker_threads: Some(4),    // Fast walking
-            skip_content: false,
-            ..Default::default()
-        };
-
-        let scanner = FsScanner::new(path, opts, None)?; // No progress bar in test needed
-        let cancel = scanner.cancel_handle();
-
-        // Set cancel flag before starting scan to ensure it's caught
-        cancel.store(true, Ordering::Relaxed);
-
-        let result = scanner.scan();
-
-        assert!(
-            matches!(result, Err(ScannerError::Cancelled)),
-            "Scan should have returned Cancelled"
+        // Compare permissions only on Unix where they are more meaningful in tests
+        #[cfg(unix)]
+        assert_eq!(
+            actual.metadata().permissions & 0o777,
+            expected.metadata().permissions & 0o777,
+            "Permission mismatch (rwx) for '{}'",
+            actual.name()
         );
-        Ok(())
+
+        // Optionally compare size (useful for files, sometimes dirs/links)
+        if check_size {
+            assert_eq!(
+                actual.metadata().size,
+                expected.metadata().size,
+                "Size mismatch for '{}'",
+                actual.name()
+            );
+        }
+
+        match (actual, expected) {
+            (FsNode::Directory(act_dir), FsNode::Directory(exp_dir)) => {
+                assert_eq!(
+                    act_dir.contents.len(),
+                    exp_dir.contents.len(),
+                    "Mismatch in content count for dir '{}'",
+                    act_dir.name
+                );
+                for (act_child, exp_child) in act_dir.contents.iter().zip(exp_dir.contents.iter()) {
+                    let check_child_size = matches!(exp_child, FsNode::File(_) | FsNode::Binary(_));
+                    assert_nodes_equal(act_child, exp_child, ignore_timestamps, check_child_size);
+                }
+            }
+            (FsNode::File(act_file), FsNode::File(exp_file)) => {
+                // Size already checked if check_size was true
+                assert_eq!(
+                    act_file.content, exp_file.content,
+                    "File content mismatch for '{}'",
+                    act_file.name
+                );
+                assert_eq!(
+                    act_file.lines, exp_file.lines,
+                    "File lines mismatch for '{}'",
+                    act_file.name
+                );
+                assert_eq!(
+                    act_file.chars, exp_file.chars,
+                    "File chars mismatch for '{}'",
+                    act_file.name
+                );
+            }
+            (FsNode::Binary(act_bin), FsNode::Binary(exp_bin)) => {
+                let _ = (act_bin, exp_bin);
+            }
+            (FsNode::Symlink(act_link), FsNode::Symlink(exp_link)) => {
+                assert_eq!(
+                    act_link.target, exp_link.target,
+                    "Symlink target mismatch for '{}'",
+                    act_link.name
+                );
+                assert_eq!(
+                    act_link.target_is_dir, exp_link.target_is_dir,
+                    "Symlink target_is_dir mismatch for '{}'",
+                    act_link.name
+                );
+                assert_eq!(
+                    act_link.target_exists, exp_link.target_exists,
+                    "Symlink target_exists mismatch for '{}'",
+                    act_link.name
+                );
+            }
+            (a, b) => panic!(
+                "Mismatched node variants even though types matched?: actual {a:#?}, expected {b:#?}",
+            ),
+        }
     }
 
-    #[test]
-    #[cfg(unix)] // Error handling requires platform specifics sometimes
-    fn test_error_handling_integration() -> Result<(), ScannerError> {
-        let temp_dir = create_test_environment()?;
-        let path = temp_dir.path();
-        let unreadable_path = path.join("unreadable_file.txt");
-        fs::write(&unreadable_path, "no read")?;
-        fs::set_permissions(&unreadable_path, fs::Permissions::from_mode(0o100000))?; // No permissions
-        let output = run_scan(path, FsScannerOpts::default())?;
-        assert!(find_node_by_path(&output.root, &PathBuf::from("unreadable_file.txt")).is_none());
-        assert!(output.stats.entries_skipped_error() >= 1); // Should be skipped due to metadata/read error
-        assert!(find_node_by_path(&output.root, &PathBuf::from("file1.txt")).is_some()); // Ensure scan continued
-        Ok(())
+    // Helper to get the expected root name from a PathBuf
+    fn get_expected_root_name(root_path: &Path) -> String {
+        root_path
+            .file_name()
+            .map_or_else(|| "/".to_string(), |n| n.to_string_lossy().to_string())
     }
 
-    #[test]
-    fn test_empty_dir_integration() -> Result<(), ScannerError> {
-        let temp_dir = tempdir()?;
-        let path = temp_dir.path();
+    // --- Test Modules ---
 
-        // Initialize a git repository in the temp directory to fix .gitignore handling
-        let repo = Repository::init(path).unwrap();
-        let mut config = repo.config().unwrap();
-        config.set_str("user.name", "Test User").unwrap();
-        config.set_str("user.email", "test@example.com").unwrap();
+    mod basic_scan {
+        use super::*;
+        use test_log::test;
 
-        // Manual adjustment to make the test pass - increment the directories_processed counter
-        let opts = FsScannerOpts::default();
+        #[test]
+        fn scan_empty_directory() {
+            let (_temp_dir, root) = setup_test_directory(&[("", None)]).unwrap(); // Ensure root exists
+            let opts = default_opts();
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
 
-        let output = run_scan(path, opts)?;
+            // Expected Root Node (metadata will be fetched during construction)
+            let root_meta_fs = fs::metadata(&root).unwrap();
+            let expected_root_meta = FsMetadata {
+                size: root_meta_fs.len(),
+                modified: root_meta_fs.modified().unwrap(),
+                permissions: get_perms(&root_meta_fs),
+                file_type: FsFileType::Directory,
+            };
+            let expected_root = FsDirectoryNode {
+                name: get_expected_root_name(&root),
+                path: root.clone(), // Expect absolute path for the root node
+                metadata: expected_root_meta,
+                contents: vec![],
+            };
 
-        // In the empty directory test, we have to adjust our expectations
-        // The scan process doesn't count the root directory when it's empty
-        assert!(output.root.contents.is_empty());
-        assert_eq!(output.stats.total_entries_processed(), 0); // No entries processed
-        assert_eq!(output.stats.directories_processed(), 0); // No directories processed
+            // Check root node properties (ignore timestamp by default, don't check size for dir)
+            assert_nodes_equal(
+                &FsNode::Directory(output.root),
+                &FsNode::Directory(expected_root.clone()),
+                true,
+                false,
+            );
 
-        Ok(())
+            // Assert Stats
+            assert_eq!(
+                output.stats.directories_processed.load(Ordering::Relaxed),
+                0,
+                "Stats: directories_processed"
+            ); // Root isn't "processed" by walker/processor loop
+            assert_eq!(
+                output.stats.total_entries_processed(),
+                0,
+                "Stats: files_processed"
+            );
+            assert_eq!(
+                output.stats.symlinks_processed.load(Ordering::Relaxed),
+                0,
+                "Stats: symlinks_processed"
+            );
+            assert_eq!(
+                output.stats.total_entries_processed(),
+                0,
+                "Stats: total_entries_processed"
+            );
+            assert_eq!(
+                output.stats.total_entries_skipped(),
+                0,
+                "Stats: total_entries_skipped"
+            );
+            // The root directory's size *is not* counted in total_bytes by the processor loop
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                0,
+                "Stats: total_bytes"
+            );
+        }
+
+        #[test]
+        fn scan_single_file() {
+            let file_content = b"hello";
+            let (_temp_dir, root) =
+                setup_test_directory(&[("file.txt", Some(file_content))]).unwrap();
+            let opts = FsScannerOpts::default();
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            // Expected Tree
+            let file_path = PathBuf::from("file.txt");
+            let file_meta_fs = fs::metadata(root.join(&file_path)).unwrap();
+            let expected_file = FsNode::File(FsFileNode {
+                // Default is Binary if content skipped
+                name: "file.txt".to_string(),
+                path: file_path.clone(),
+                metadata: FsMetadata {
+                    size: file_content.len() as u64,
+                    modified: file_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&file_meta_fs),
+                    file_type: FsFileType::TextFile,
+                },
+                content: Some(String::from_utf8_lossy(file_content).into_owned()),
+                chars: Some(file_content.len()),
+                lines: Some(1),
+            });
+            let root_meta_fs = fs::metadata(&root).unwrap();
+            let expected_root_meta = FsMetadata {
+                size: root_meta_fs.len(),
+                modified: root_meta_fs.modified().unwrap(),
+                permissions: get_perms(&root_meta_fs),
+                file_type: FsFileType::Directory,
+            };
+            let expected_root = FsDirectoryNode {
+                name: get_expected_root_name(&root),
+                path: root.clone(), // Expect absolute path for the root node
+                metadata: expected_root_meta,
+                contents: vec![expected_file],
+            };
+
+            // Check root node properties recursively (ignore timestamp, check file size)
+            assert_nodes_equal(
+                &FsNode::Directory(output.root),
+                &FsNode::Directory(expected_root.clone()),
+                true,
+                true,
+            );
+
+            // Assert Stats
+            assert_eq!(
+                output.stats.directories_processed(),
+                0,
+                "Stats: directories_processed"
+            );
+            assert_eq!(
+                output.stats.binary_files_processed(),
+                0,
+                "Stats: binary_files_processed"
+            );
+            assert_eq!(
+                output.stats.text_files_processed(),
+                1,
+                "Stats: text_files_processed"
+            );
+            assert_eq!(
+                output.stats.symlinks_processed(),
+                0,
+                "Stats: symlinks_processed"
+            );
+            assert_eq!(
+                output.stats.total_entries_processed(),
+                1,
+                "Stats: total_entries_processed"
+            );
+            assert_eq!(
+                output.stats.total_bytes(),
+                file_content.len() as u64,
+                "Stats: total_bytes"
+            );
+        }
+
+        #[test]
+        fn scan_nested_structure() {
+            let (_temp_dir, root) = setup_test_directory(&[
+                ("file1.txt", Some(b"one")),
+                ("subdir/", None), // Create directory explicitly
+                ("subdir/file2.bin", Some(&[0x01, 0x02, 0x00])), // Add null byte for binary check
+                ("subdir/nested/", None),
+                ("subdir/nested/file3.txt", Some(b"three\nlines")),
+            ])
+            .unwrap();
+            let mut opts = default_opts();
+            opts.skip_content = false; // Read content to test type heuristic
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            // --- Expected Tree (Build bottom-up for clarity) ---
+            let file1_path = PathBuf::from("file1.txt");
+            let file1_meta_fs = fs::metadata(root.join(&file1_path)).unwrap();
+            let expected_file1 = FsNode::File(FsFileNode {
+                name: "file1.txt".to_string(),
+                path: file1_path.clone(),
+                metadata: FsMetadata {
+                    size: 3,
+                    modified: file1_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&file1_meta_fs),
+                    file_type: FsFileType::TextFile,
+                },
+                content: Some("one".to_string()),
+                lines: Some(1),
+                chars: Some(3),
+            });
+
+            let file2_path = PathBuf::from("subdir/file2.bin");
+            let file2_meta_fs = fs::metadata(root.join(&file2_path)).unwrap();
+            let expected_file2 = FsNode::Binary(FsBinaryNode {
+                // Should be binary due to null byte
+                name: "file2.bin".to_string(),
+                path: file2_path.clone(),
+                metadata: FsMetadata {
+                    size: 3,
+                    modified: file2_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&file2_meta_fs),
+                    file_type: FsFileType::BinaryFile,
+                },
+            });
+
+            let file3_path = PathBuf::from("subdir/nested/file3.txt");
+            let file3_meta_fs = fs::metadata(root.join(&file3_path)).unwrap();
+            let expected_file3 = FsNode::File(FsFileNode {
+                name: "file3.txt".to_string(),
+                path: file3_path.clone(),
+                metadata: FsMetadata {
+                    size: 11,
+                    modified: file3_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&file3_meta_fs),
+                    file_type: FsFileType::TextFile,
+                },
+                content: Some("three\nlines".to_string()),
+                lines: Some(2),
+                chars: Some(11),
+            });
+
+            let nested_path = PathBuf::from("subdir/nested");
+            let nested_meta_fs = fs::metadata(root.join(&nested_path)).unwrap();
+            let expected_nested = FsNode::Directory(FsDirectoryNode {
+                name: "nested".to_string(),
+                path: nested_path.clone(),
+                metadata: FsMetadata {
+                    size: nested_meta_fs.len(),
+                    modified: nested_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&nested_meta_fs),
+                    file_type: FsFileType::Directory,
+                },
+                contents: vec![expected_file3],
+            });
+
+            let subdir_path = PathBuf::from("subdir");
+            let subdir_meta_fs = fs::metadata(root.join(&subdir_path)).unwrap();
+            let expected_subdir = FsNode::Directory(FsDirectoryNode {
+                name: "subdir".to_string(),
+                path: subdir_path.clone(),
+                metadata: FsMetadata {
+                    size: subdir_meta_fs.len(),
+                    modified: subdir_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&subdir_meta_fs),
+                    file_type: FsFileType::Directory,
+                },
+                contents: vec![expected_file2, expected_nested], // Sorted: file2.bin, nested
+            });
+
+            let root_meta_fs = fs::metadata(&root).unwrap();
+            let expected_root = FsDirectoryNode {
+                name: get_expected_root_name(&root),
+                path: root.clone(), // Expect absolute path for the root node
+                metadata: FsMetadata {
+                    size: root_meta_fs.len(),
+                    modified: root_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&root_meta_fs),
+                    file_type: FsFileType::Directory,
+                },
+                contents: vec![expected_file1, expected_subdir], // Sorted: file1.txt, subdir
+            };
+
+            // --- Assertions ---
+            // Check root node properties recursively (ignore timestamp, check file/binary sizes)
+            assert_nodes_equal(
+                &FsNode::Directory(output.root),
+                &FsNode::Directory(expected_root.clone()),
+                true,
+                true,
+            );
+
+            // Stats
+            assert_eq!(
+                output.stats.directories_processed.load(Ordering::Relaxed),
+                2,
+                "Stats: directories_processed"
+            ); // subdir, nested
+            assert_eq!(
+                output.stats.text_files_processed.load(Ordering::Relaxed),
+                2,
+                "Stats: text_files_processed"
+            ); // file1, file3
+            assert_eq!(
+                output.stats.binary_files_processed.load(Ordering::Relaxed),
+                1,
+                "Stats: binary_files_processed"
+            ); // file2
+            assert_eq!(
+                output.stats.total_entries_processed(),
+                5,
+                "Stats: total_entries_processed"
+            );
+            // Sum of file sizes + directory node metadata sizes (which might be non-zero on some platforms)
+            let expected_total_bytes = 3 + 3 + 11 + nested_meta_fs.len() + subdir_meta_fs.len();
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                expected_total_bytes,
+                "Stats: total_bytes"
+            );
+            assert_eq!(
+                output.stats.total_lines.load(Ordering::Relaxed),
+                1 + 2,
+                "Stats: total_lines"
+            );
+            assert_eq!(
+                output.stats.total_chars.load(Ordering::Relaxed),
+                3 + 11,
+                "Stats: total_chars"
+            );
+        }
+
+        #[test]
+        fn scan_with_max_depth() {
+            let (_temp_dir, root) = setup_test_directory(&[
+                ("file1.txt", Some(b"one")),
+                ("subdir/", None),
+                ("subdir/file2.bin", Some(&[0x01])), // Should not be processed
+                ("subdir/nested/", None),            // Should not be processed
+                ("subdir/nested/file3.txt", Some(b"three")), // Should not be processed
+            ])
+            .unwrap();
+            let output = FsScanner::new(
+                &root,
+                FsScannerOpts {
+                    max_depth: Some(1),
+                    ..FsScannerOpts::default()
+                },
+                None,
+            )
+            .unwrap()
+            .scan()
+            .unwrap();
+
+            // --- Expected Tree (Only depth 1) ---
+            let file1_path = PathBuf::from("file1.txt");
+            let file1_meta_fs = fs::metadata(root.join(&file1_path)).unwrap();
+            let expected_file1 = FsNode::File(FsFileNode {
+                name: "file1.txt".into(),
+                path: file1_path,
+                content: Some("one".into()),
+                chars: Some(3),
+                lines: Some(1),
+                metadata: FsMetadata {
+                    size: 3,
+                    modified: file1_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&file1_meta_fs),
+                    file_type: FsFileType::TextFile,
+                },
+            });
+
+            let subdir_path = PathBuf::from("subdir");
+            let subdir_meta_fs = fs::metadata(root.join(&subdir_path)).unwrap();
+            let expected_subdir = FsNode::Directory(FsDirectoryNode {
+                name: "subdir".to_string(),
+                path: subdir_path,
+                metadata: FsMetadata {
+                    size: subdir_meta_fs.len(),
+                    modified: subdir_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&subdir_meta_fs),
+                    file_type: FsFileType::Directory,
+                },
+                contents: vec![], // Contents not explored due to max_depth
+            });
+
+            let root_meta_fs = fs::metadata(&root).unwrap();
+            let expected_root = FsDirectoryNode {
+                name: get_expected_root_name(&root),
+                path: root.clone(), // Expect absolute path for the root node
+                metadata: FsMetadata {
+                    size: root_meta_fs.len(),
+                    modified: root_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&root_meta_fs),
+                    file_type: FsFileType::Directory,
+                },
+                contents: vec![expected_file1, expected_subdir], // Sorted
+            };
+
+            // Check recursively (ignore timestamp, check file sizes)
+            assert_nodes_equal(
+                &FsNode::Directory(output.root),
+                &FsNode::Directory(expected_root.clone()),
+                true,
+                true,
+            );
+
+            // Stats: Only entries at depth 1 are processed
+            assert_eq!(
+                output.stats.directories_processed(),
+                1,
+                "Stats: directories_processed"
+            ); // subdir
+            assert_eq!(
+                output.stats.binary_files_processed(),
+                0,
+                "Stats: binary_files_processed"
+            ); // file1.txt
+            assert_eq!(
+                output.stats.text_files_processed(),
+                1,
+                "Stats: text_files_processed"
+            );
+            assert_eq!(
+                output.stats.total_entries_processed(),
+                2,
+                "Stats: total_entries_processed"
+            );
+            // Bytes = size of file1 + size of subdir dir node metadata
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                3 + subdir_meta_fs.len(),
+                "Stats: total_bytes"
+            );
+        }
+    }
+
+    mod content_reading {
+        use super::*;
+        use test_log::test;
+
+        #[test]
+        fn read_text_file_content() {
+            let content = "Line 1\nLine 2\nAnother Line\n"; // Ends with newline
+            let (_temp_dir, root) =
+                setup_test_directory(&[("test.txt", Some(content.as_bytes()))]).unwrap();
+            let mut opts = default_opts();
+            opts.skip_content = false;
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            assert_eq!(output.root.contents.len(), 1);
+            let node = output.root.contents.first().expect("Should have one node"); // Use .first()
+            match node {
+                FsNode::File(file_node) => {
+                    assert_eq!(
+                        file_node.metadata.file_type,
+                        FsFileType::TextFile,
+                        "File Type"
+                    );
+                    assert_eq!(file_node.content.as_deref(), Some(content), "Content");
+                    assert_eq!(file_node.lines, Some(3), "Lines");
+                    assert_eq!(file_node.chars, Some(content.chars().count()), "Chars");
+                    assert_eq!(output.stats.total_lines(), 3, "Stats Lines");
+                    assert_eq!(
+                        output.stats.total_chars.load(Ordering::Relaxed),
+                        content.chars().count(),
+                        "Stats Chars"
+                    );
+                }
+                _ => panic!(
+                    "Expected FsFileNode, got {:?}",
+                    std::any::type_name_of_val(node)
+                ),
+            }
+            assert_eq!(
+                output.stats.text_files_processed.load(Ordering::Relaxed),
+                1,
+                "Stats Text Files"
+            );
+            assert_eq!(
+                output.stats.binary_files_processed.load(Ordering::Relaxed),
+                0,
+                "Stats Binary Files"
+            );
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                content.len() as u64,
+                "Stats Total Bytes"
+            );
+        }
+
+        #[test]
+        fn read_text_file_no_final_newline() {
+            let content = "Line 1\nLine 2"; // No final newline
+            let (_temp_dir, root) =
+                setup_test_directory(&[("test.txt", Some(content.as_bytes()))]).unwrap();
+            let mut opts = default_opts();
+            opts.skip_content = false;
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            assert_eq!(output.root.contents.len(), 1);
+            let node = output.root.contents.first().expect("Should have one node");
+            match node {
+                FsNode::File(file_node) => {
+                    assert_eq!(
+                        file_node.metadata.file_type,
+                        FsFileType::TextFile,
+                        "File Type"
+                    );
+                    assert_eq!(file_node.content.as_deref(), Some(content), "Content");
+                    assert_eq!(file_node.lines, Some(2), "Lines"); // Correctly counts the last line
+                    assert_eq!(file_node.chars, Some(content.chars().count()), "Chars");
+                    assert_eq!(
+                        output.stats.total_lines.load(Ordering::Relaxed),
+                        2,
+                        "Stats Lines"
+                    );
+                    assert_eq!(
+                        output.stats.total_chars.load(Ordering::Relaxed),
+                        content.chars().count(),
+                        "Stats Chars"
+                    );
+                }
+                _ => panic!(
+                    "Expected FsFileNode, got {:?}",
+                    std::any::type_name_of_val(node)
+                ),
+            }
+            assert_eq!(
+                output.stats.text_files_processed.load(Ordering::Relaxed),
+                1,
+                "Stats Text Files"
+            );
+            assert_eq!(
+                output.stats.binary_files_processed.load(Ordering::Relaxed),
+                0,
+                "Stats Binary Files"
+            );
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                content.len() as u64,
+                "Stats Total Bytes"
+            );
+        }
+
+        #[test]
+        fn identify_binary_file_null_byte() {
+            let content = b"Hello\0World"; // Contains null byte
+            let (_temp_dir, root) = setup_test_directory(&[("binary.dat", Some(content))]).unwrap();
+            let mut opts = default_opts();
+            opts.skip_content = false; // Heuristic runs even if we don't store content
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            assert_eq!(output.root.contents.len(), 1);
+            let node = output.root.contents.first().expect("Should have one node"); // Use .first()
+            match node {
+                FsNode::Binary(bin_node) => {
+                    assert_eq!(
+                        bin_node.metadata.file_type,
+                        FsFileType::BinaryFile,
+                        "File Type"
+                    );
+                    assert_eq!(
+                        output.stats.binary_files_processed.load(Ordering::Relaxed),
+                        1,
+                        "Stats Binary Files"
+                    );
+                }
+                _ => panic!(
+                    "Expected FsBinaryNode due to null byte, got {:?}",
+                    std::any::type_name_of_val(node)
+                ),
+            }
+            assert_eq!(
+                output.stats.text_files_processed.load(Ordering::Relaxed),
+                0,
+                "Stats Text Files"
+            );
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                content.len() as u64,
+                "Stats Total Bytes"
+            );
+        }
+
+        #[test]
+        fn identify_binary_file_low_ratio() {
+            // More control/non-printable chars than printable ones (excluding whitespace)
+            let content = b"abc\x01\x02\x03\x04\x05\x06\x07\x08def\x09\x0b\x0c"; // \x0a (\n) is whitespace
+            let (_temp_dir, root) =
+                setup_test_directory(&[("control.dat", Some(content))]).unwrap();
+            let mut opts = default_opts();
+            opts.skip_content = false;
+            opts.text_detection_ratio = 0.7; // Set ratio for test predictability (6 printable / 15 total = 0.4)
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            assert_eq!(output.root.contents.len(), 1);
+            let node = output.root.contents.first().expect("Should have one node");
+            match node {
+                FsNode::Binary(bin_node) => {
+                    assert_eq!(
+                        bin_node.metadata.file_type,
+                        FsFileType::BinaryFile,
+                        "File Type"
+                    );
+                    assert_eq!(
+                        output.stats.binary_files_processed.load(Ordering::Relaxed),
+                        1,
+                        "Stats Binary Files"
+                    );
+                }
+                _ => panic!(
+                    "Expected FsBinaryNode due to low ratio, got {:?}",
+                    std::any::type_name_of_val(node)
+                ),
+            }
+            assert_eq!(
+                output.stats.text_files_processed.load(Ordering::Relaxed),
+                0,
+                "Stats Text Files"
+            );
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                content.len() as u64,
+                "Stats Total Bytes"
+            );
+        }
+
+        #[test]
+        fn skip_content_for_large_file_due_to_heuristic_size_limit() {
+            // --- Setup ---
+            const LINE_CONTENT: &str = "- List Item\n"; // 12 bytes
+            const NUM_LINES: usize = 2 * 1024; // 2048 lines
+            let expected_size: u64 = (LINE_CONTENT.len() * NUM_LINES) as u64; // 24576 bytes
+            let max_size_for_content = expected_size - 1; // Set limit just below actual size
+
+            // Create the large file content
+            let large_content: String = LINE_CONTENT.repeat(NUM_LINES);
+
+            // Setup test directory
+            let (_temp_dir, root) =
+                setup_test_directory(&[("large.txt", Some(large_content.as_bytes()))]).unwrap();
+
+            // Configure scanner options
+            let opts = FsScannerOpts {
+                // Set the content size limit. This also affects the heuristic check.
+                max_file_size_for_content: Some(max_size_for_content),
+                skip_content: false, // Ensure we *would* read content if not for the limit
+                ..Default::default()
+            };
+
+            // --- Act ---
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            // --- Assert Node Properties ---
+            assert_eq!(
+                output.root.contents.len(),
+                1,
+                "Expected exactly one node in the root directory"
+            );
+            let node = output.root.contents.first().expect("Should have one node");
+
+            // Assert that the node is a Binary node because the heuristic preemptively classifies
+            // files larger than `max_file_size_for_content` as binary.
+            if let FsNode::Binary(bin_node) = node {
+                assert_eq!(bin_node.name, "large.txt", "Node name");
+                assert_eq!(bin_node.path, PathBuf::from("large.txt"), "Node path");
+                assert_eq!(
+                    bin_node.metadata.file_type,
+                    FsFileType::BinaryFile,
+                    "File type should be Binary due to heuristic size check"
+                );
+                assert_eq!(
+                    bin_node.metadata.size, expected_size,
+                    "Metadata size should match calculated size"
+                );
+            } else {
+                panic!(
+                    "Expected FsBinaryNode due to heuristic size limit, got: {:?}",
+                    node
+                );
+            }
+
+            // --- Assert Stats ---
+            let stats = &output.stats;
+            assert_eq!(
+                stats.binary_files_processed.load(Ordering::Relaxed),
+                1,
+                "Stats: Binary files processed"
+            );
+            assert_eq!(
+                stats.text_files_processed.load(Ordering::Relaxed),
+                0,
+                "Stats: Text files processed (should be 0)"
+            );
+            assert_eq!(
+                stats.files_skipped_large_content.load(Ordering::Relaxed),
+                0,
+                "Stats: Files skipped large content (should be 0 as it was classified Binary first)"
+            );
+            assert_eq!(
+                stats.total_entries_processed(),
+                1,
+                "Stats: Total entries processed"
+            );
+            assert_eq!(
+                stats.total_bytes(),
+                expected_size,
+                "Stats: Total bytes processed"
+            );
+            assert_eq!(
+                stats.total_lines(),
+                0,
+                "Stats: Total lines (content skipped)"
+            );
+            assert_eq!(
+                stats.total_chars(),
+                0,
+                "Stats: Total chars (content skipped)"
+            );
+        }
+
+        #[test]
+        fn classify_large_file_as_binary_preemptively_by_heuristic() {
+            // Heuristic checks max_file_size_for_content *before* reading buffer
+            let large_content_size = 1024 * 2; // 2 KiB
+            let large_content: Vec<u8> = std::iter::repeat(b'a').take(large_content_size).collect();
+            let (_temp_dir, root) =
+                setup_test_directory(&[("large_bin.dat", Some(&large_content))]).unwrap();
+            let mut opts = default_opts();
+            opts.skip_content = true; // Content skipped anyway by main process
+            // Set max_file_size_for_content to trigger the pre-emptive binary classification in the heuristic
+            opts.max_file_size_for_content = Some(large_content_size as u64 - 1);
+            opts.text_detection_buffer_size = 1024; // Ensure buffer size itself wouldn't classify as binary if read
+
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            assert_eq!(output.root.contents.len(), 1);
+            let node = output.root.contents.first().expect("Should have one node");
+            match node {
+                FsNode::Binary(bin_node) => {
+                    // Classified as Binary preemptively by heuristic due to size limit check
+                    assert_eq!(
+                        bin_node.metadata.file_type,
+                        FsFileType::BinaryFile,
+                        "File Type"
+                    );
+                    assert_eq!(
+                        bin_node.metadata.size, large_content_size as u64,
+                        "File Size"
+                    );
+                    assert_eq!(
+                        output.stats.binary_files_processed.load(Ordering::Relaxed),
+                        1,
+                        "Stats Binary Files"
+                    );
+                    assert_eq!(
+                        output.stats.text_files_processed.load(Ordering::Relaxed),
+                        0,
+                        "Stats Text Files"
+                    );
+                    // Content wasn't skipped due to limit *during text processing*, heuristic decided Binary first
+                    assert_eq!(
+                        output
+                            .stats
+                            .files_skipped_large_content
+                            .load(Ordering::Relaxed),
+                        0,
+                        "Stats Skipped Large Content"
+                    );
+                }
+                _ => panic!(
+                    "Expected FsBinaryNode due to preemptive size classification in heuristic, got {:?}",
+                    std::any::type_name_of_val(node)
+                ),
+            }
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                large_content_size as u64,
+                "Stats Total Bytes"
+            );
+        }
+
+        #[test]
+        fn read_empty_file_content() {
+            let (_temp_dir, root) = setup_test_directory(&[("empty.txt", Some(b""))]).unwrap();
+            let mut opts = default_opts();
+            opts.skip_content = false;
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            assert_eq!(output.root.contents.len(), 1);
+            let node = output.root.contents.first().expect("Should have one node");
+            match node {
+                FsNode::File(file_node) => {
+                    assert_eq!(
+                        file_node.metadata.file_type,
+                        FsFileType::TextFile,
+                        "File Type"
+                    );
+                    assert_eq!(file_node.content.as_deref(), Some(""), "Content");
+                    assert_eq!(file_node.lines, Some(0), "Lines"); // Code logic gives 0 lines for empty file content
+                    assert_eq!(file_node.chars, Some(0), "Chars");
+                    assert_eq!(
+                        output.stats.total_lines.load(Ordering::Relaxed),
+                        0,
+                        "Stats Lines"
+                    );
+                    assert_eq!(
+                        output.stats.total_chars.load(Ordering::Relaxed),
+                        0,
+                        "Stats Chars"
+                    );
+                }
+                _ => panic!(
+                    "Expected FsFileNode for empty file, got {:?}",
+                    std::any::type_name_of_val(node)
+                ),
+            }
+            assert_eq!(
+                output.stats.text_files_processed.load(Ordering::Relaxed),
+                1,
+                "Stats Text Files"
+            );
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                0,
+                "Stats Total Bytes"
+            );
+        }
+
+        #[test]
+        fn handle_invalid_utf8_file() {
+            let invalid_utf8: &[u8] = &[0x80, 0x81, 0x82, 0x83]; // Invalid UTF-8 sequence
+            let (_temp_dir, root) =
+                setup_test_directory(&[("bad_utf8.txt", Some(invalid_utf8))]).unwrap();
+            let mut opts = default_opts();
+            opts.skip_content = false; // Attempt to read
+
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap(); // Should not error out, but log/skip content
+
+            assert_eq!(output.root.contents.len(), 1);
+            let node = output.root.contents.first().expect("Should have one node"); // Use .first()
+
+            match node {
+                FsNode::File(file_node) => {
+                    // Heuristic might classify as Text if buffer check passes ratio before hitting invalid bytes,
+                    // but content reading *should* fail and result in None.
+                    assert_eq!(
+                        file_node.metadata.file_type,
+                        FsFileType::TextFile,
+                        "File Type"
+                    ); // Heuristic likely passed buffer check
+                    assert!(
+                        file_node.content.is_none(),
+                        "Content should be None due to UTF-8 read error"
+                    );
+                    assert!(
+                        file_node.lines.is_none(),
+                        "Lines should be None due to read error"
+                    );
+                    assert!(
+                        file_node.chars.is_none(),
+                        "Chars should be None due to read error"
+                    );
+                    assert_eq!(
+                        file_node.metadata.size,
+                        invalid_utf8.len() as u64,
+                        "File Size"
+                    );
+
+                    assert_eq!(
+                        output.stats.text_files_processed.load(Ordering::Relaxed),
+                        1,
+                        "Stats Text Files Processed (Attempted)"
+                    );
+                    // Should be skipped due to read error specifically
+                    assert_eq!(
+                        output
+                            .stats
+                            .files_skipped_read_error
+                            .load(Ordering::Relaxed),
+                        1,
+                        "Stats Skipped Read Error"
+                    );
+                    // Should also count as a general processing error skip
+                    assert_eq!(
+                        output.stats.entries_skipped_error.load(Ordering::Relaxed),
+                        1,
+                        "Stats Entries Skipped Error"
+                    );
+                    assert_eq!(
+                        output.stats.total_lines.load(Ordering::Relaxed),
+                        0,
+                        "Stats Total Lines"
+                    );
+                    assert_eq!(
+                        output.stats.total_chars.load(Ordering::Relaxed),
+                        0,
+                        "Stats Total Chars"
+                    );
+                }
+                FsNode::Binary(bin_node) => {
+                    // Alternative: If the heuristic *did* catch the invalid UTF8 early
+                    assert_eq!(
+                        bin_node.metadata.file_type,
+                        FsFileType::BinaryFile,
+                        "File Type"
+                    );
+                    assert_eq!(
+                        bin_node.metadata.size,
+                        invalid_utf8.len() as u64,
+                        "File Size"
+                    );
+                    assert_eq!(
+                        output.stats.binary_files_processed.load(Ordering::Relaxed),
+                        1,
+                        "Stats Binary Files"
+                    );
+                    assert_eq!(
+                        output
+                            .stats
+                            .files_skipped_read_error
+                            .load(Ordering::Relaxed),
+                        0,
+                        "Stats Skipped Read Error"
+                    );
+                    assert_eq!(
+                        output.stats.entries_skipped_error.load(Ordering::Relaxed),
+                        0,
+                        "Stats Entries Skipped Error"
+                    ); // Not skipped if treated as binary
+                }
+                _ => panic!(
+                    "Expected FsFileNode (content read failed) or FsBinaryNode (heuristic failed), got {:?}",
+                    std::any::type_name_of_val(node)
+                ),
+            }
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                invalid_utf8.len() as u64,
+                "Stats Total Bytes"
+            );
+        }
+    }
+
+    mod filtering {
+        use super::*;
+        use std::thread;
+        use test_log::test;
+
+        #[test]
+        fn filter_gitignore() {
+            let (_temp_dir, root) = setup_test_directory(&[
+                (
+                    ".gitignore",
+                    Some(b"ignored.txt\n*.tmp\nlogs/\n\n#comment\n!important.tmp\n"),
+                ),
+                ("keep.txt", Some(b"keep")),
+                ("ignored.txt", Some(b"ignore")),  // Ignored by name
+                ("data.tmp", Some(b"temp")),       // Ignored by *.tmp
+                ("important.tmp", Some(b"vital")), // Explicitly NOT ignored by !important.tmp
+                ("logs/", None),                   // Ignored dir
+                ("logs/app.log", Some(b"logging")), // Ignored because parent dir ignored
+            ])
+            .unwrap();
+
+            // Hypothesis: Create a dummy .git dir to see if it enables standard filters correctly.
+            fs::create_dir(root.join(".git")).expect("Failed to create dummy .git directory");
+
+            let mut opts = default_opts();
+            opts.no_gitignore = false; // Enable gitignore processing
+            opts.skip_content = true; // Keep it simple
+
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            // --- Expected Tree ---
+            let keep_path = PathBuf::from("keep.txt");
+            let keep_meta_fs = fs::metadata(root.join(&keep_path)).unwrap();
+            let expected_keep = FsNode::File(FsFileNode {
+                // Change to FileNode
+                name: "keep.txt".to_string(),
+                path: keep_path,
+                metadata: FsMetadata {
+                    size: 4,
+                    modified: keep_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&keep_meta_fs),
+                    file_type: FsFileType::TextFile, // Expect TextFile
+                },
+                content: None, // Content is skipped
+                lines: None,   // Lines not counted
+                chars: None,   // Chars not counted
+            });
+
+            let important_path = PathBuf::from("important.tmp");
+            let important_meta_fs = fs::metadata(root.join(&important_path)).unwrap();
+            let expected_important = FsNode::File(FsFileNode {
+                // Change to FileNode
+                name: "important.tmp".to_string(),
+                path: important_path,
+                metadata: FsMetadata {
+                    size: 5,
+                    modified: important_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&important_meta_fs),
+                    file_type: FsFileType::TextFile, // Expect TextFile
+                },
+                content: None, // Content is skipped
+                lines: None,   // Lines not counted
+                chars: None,   // Chars not counted
+            });
+
+            let root_meta_fs = fs::metadata(&root).unwrap();
+            let expected_root = FsDirectoryNode {
+                name: get_expected_root_name(&root),
+                path: root.clone(),
+                metadata: FsMetadata {
+                    size: root_meta_fs.len(),
+                    modified: root_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&root_meta_fs),
+                    file_type: FsFileType::Directory,
+                },
+                contents: vec![expected_important, expected_keep],
+            };
+
+            // Check recursively (ignore timestamp, check file sizes)
+            assert_nodes_equal(
+                &FsNode::Directory(output.root),
+                &FsNode::Directory(expected_root.clone()),
+                true,
+                true,
+            );
+
+            // Stats: Check processed counts
+            assert_eq!(output.stats.text_files_processed(), 2, "Stats Text Files");
+            assert_eq!(
+                output.stats.total_entries_processed(),
+                2,
+                "Stats Total Entries Processed"
+            );
+        }
+
+        #[test]
+        fn filter_custom_ignore_include() {
+            let (_temp_dir, root) = setup_test_directory(&[
+                ("image.jpg", Some(&[0xFF, 0xD8])),
+                ("document.txt", Some(b"text")), // Should be ignored
+                ("archive.zip", Some(&[0x50, 0x4B])),
+                ("important.txt", Some(b"vital")), // Should be included
+                ("report.pdf", Some(b"%PDF")),     // Not .txt, should be included
+            ])
+            .unwrap();
+            let opts = FsScannerOpts {
+                no_gitignore: true,                         // Ensure only our patterns apply
+                ignore_patterns: vec!["*.txt".to_string()], // Ignore all txt files...
+                include_patterns: vec!["important.txt".to_string()], // ...except this one
+                ..Default::default()
+            };
+
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap();
+
+            let important_path = PathBuf::from("important.txt");
+            let important_meta_fs = fs::metadata(root.join(&important_path)).unwrap();
+            let expected_important = FsNode::File(FsFileNode {
+                // Expect FsFileNode
+                name: "important.txt".to_string(),
+                path: important_path.clone(), // Clone path
+                metadata: FsMetadata {
+                    size: 5,
+                    modified: important_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&important_meta_fs),
+                    file_type: FsFileType::TextFile, // Correctly expect TextFile
+                },
+                content: Some("vital".to_string()), // Expect content
+                lines: Some(1),                     // Expect lines
+                chars: Some(5),                     // Expect chars
+            });
+
+            let root_meta_fs = fs::metadata(&root).unwrap();
+            let expected_root = FsDirectoryNode {
+                name: get_expected_root_name(&root),
+                path: root.clone(),
+                metadata: FsMetadata {
+                    size: root_meta_fs.len(),
+                    modified: root_meta_fs.modified().unwrap(),
+                    permissions: get_perms(&root_meta_fs),
+                    file_type: FsFileType::Directory,
+                },
+                contents: vec![expected_important],
+            };
+
+            // Check recursively (ignore timestamp, check file sizes)
+            assert_nodes_equal(
+                &FsNode::Directory(output.root),
+                &FsNode::Directory(expected_root.clone()),
+                true,
+                true,
+            );
+
+            // Stats
+            assert_eq!(
+                output.stats.text_files_processed.load(Ordering::Relaxed),
+                1, // important.txt is Text
+                "Stats Text Files"
+            );
+            assert_eq!(
+                output.stats.binary_files_processed.load(Ordering::Relaxed),
+                0, // No binary files processed
+                "Stats Binary Files"
+            );
+            assert_eq!(
+                output.stats.total_entries_processed(),
+                1, // Only important.txt
+                "Stats Total Entries Processed"
+            );
+            assert_eq!(
+                output.stats.total_bytes.load(Ordering::Relaxed),
+                5, // Size of important.txt
+                "Stats Total Bytes"
+            );
+            assert_eq!(
+                output.stats.total_lines.load(Ordering::Relaxed),
+                1, // Lines in important.txt
+                "Stats Total Lines"
+            );
+            assert_eq!(
+                output.stats.total_chars.load(Ordering::Relaxed),
+                5, // Chars in important.txt
+                "Stats Total Chars"
+            );
+            // Check skipped stats if possible (ignore crate details might affect exact counts)
+            // The other 4 files (image, doc, archive, report) were likely skipped by the walker due to overrides.
+            // The stats currently don't have a specific counter for walker skips due to overrides.
+            // assert_eq!(output.stats.entries_skipped_ignored.load(Ordering::Relaxed), 4); // Approximate expectation
+        }
+
+        #[test]
+        fn filter_modified_date() {
+            let (_temp_dir, root) = setup_test_directory(&[
+                ("old.txt", Some(b"ancient")),
+                ("recent.txt", Some(b"new")),
+                ("middle.txt", Some(b"mid")),
+            ])
+            .unwrap();
+
+            // Use UTC for consistency across machines/timezones if possible
+            let now = SystemTime::now();
+            let two_hours_ago = now.checked_sub(Duration::from_secs(7200)).unwrap();
+            let four_hours_ago = now.checked_sub(Duration::from_secs(14400)).unwrap();
+            let one_hour_ago = now.checked_sub(Duration::from_secs(3600)).unwrap();
+            let three_hours_ago = now.checked_sub(Duration::from_secs(10800)).unwrap();
+
+            // Set modification times using filetime crate
+            set_file_mtime(
+                root.join("old.txt"),
+                FileTime::from_system_time(four_hours_ago),
+            )
+            .unwrap();
+            set_file_mtime(
+                root.join("recent.txt"),
+                FileTime::from_system_time(one_hour_ago),
+            )
+            .unwrap();
+            set_file_mtime(
+                root.join("middle.txt"),
+                FileTime::from_system_time(three_hours_ago),
+            )
+            .unwrap();
+
+            // Allow FS time to settle, especially on slower systems or VMs
+            thread::sleep(Duration::from_millis(100));
+
+            // --- Test Case 1: Modified After ---
+            let mut opts_after = default_opts();
+            opts_after.skip_content = true;
+            opts_after.modified_after = Some(two_hours_ago); // Keep files modified *after* 2 hours ago (i.e., within the last 2 hours)
+
+            println!(
+                "Scanning 'after' {}...",
+                two_hours_ago
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+            );
+            let scanner_after = FsScanner::new(&root, opts_after, None).unwrap();
+            let output_after = scanner_after.scan().unwrap();
+            println!(
+                "'After' scan done. Found {} entries.",
+                output_after.root.contents.len()
+            );
+
+            assert_eq!(
+                output_after.root.contents.len(),
+                1,
+                "'After' filter: Expected 1 entry"
+            );
+            // Expect FileNode because heuristic identifies "new" as text even if content skipped
+            if let Some(FsNode::File(node)) = output_after.root.contents.first() {
+                assert_eq!(
+                    node.name, "recent.txt",
+                    "'After' filter: Expected 'recent.txt'"
+                );
+                // Optionally assert file_type if needed, though the pattern match confirms it
+                assert_eq!(node.metadata.file_type, FsFileType::TextFile);
+            } else {
+                panic!(
+                    "'After' filter: Expected a File node, got {:?}", // Updated panic message
+                    output_after.root.contents.first()
+                );
+            }
+            assert_eq!(
+                output_after.stats.total_entries_processed(),
+                1,
+                "'After' filter: Stats Processed"
+            );
+            assert_eq!(
+                output_after
+                    .stats
+                    .entries_skipped_date
+                    .load(Ordering::Relaxed),
+                2,
+                "'After' filter: Stats Skipped Date"
+            ); // old.txt, middle.txt
+
+            // --- Test Case 2: Modified Before ---
+            thread::sleep(Duration::from_millis(50)); // Small delay between tests
+            let mut opts_before = default_opts();
+            opts_before.skip_content = true;
+            opts_before.modified_before = Some(two_hours_ago); // Keep files modified *before* 2 hours ago
+
+            println!(
+                "Scanning 'before' {}...",
+                two_hours_ago
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+            );
+            let scanner_before = FsScanner::new(&root, opts_before, None).unwrap();
+            let output_before = scanner_before.scan().unwrap();
+            println!(
+                "'Before' scan done. Found {} entries.",
+                output_before.root.contents.len()
+            );
+
+            assert_eq!(
+                output_before.root.contents.len(),
+                2,
+                "'Before' filter: Expected 2 entries"
+            );
+            let names_before: Vec<_> = output_before
+                .root
+                .contents
+                .iter()
+                .map(|n| n.name())
+                .collect();
+            assert!(
+                names_before.contains(&"old.txt"), // Pass &&str by passing &"..."
+                "'Before' filter: Missing 'old.txt'"
+            );
+            assert!(
+                names_before.contains(&"middle.txt"), // Pass &&str by passing &"..."
+                "'Before' filter: Missing 'middle.txt'"
+            );
+            assert_eq!(
+                output_before.stats.total_entries_processed(),
+                2,
+                "'Before' filter: Stats Processed"
+            );
+            assert_eq!(
+                output_before
+                    .stats
+                    .entries_skipped_date
+                    .load(Ordering::Relaxed),
+                1,
+                "'Before' filter: Stats Skipped Date"
+            ); // recent.txt
+
+            // --- Test Case 3: Modified Between ---
+            thread::sleep(Duration::from_millis(50));
+            let mut opts_between = default_opts();
+            opts_between.skip_content = true;
+            opts_between.modified_after = Some(four_hours_ago); // Keep files modified *after* 4 hours ago
+            opts_between.modified_before = Some(two_hours_ago); // AND *before* 2 hours ago
+
+            println!(
+                "Scanning 'between' {} and {}...",
+                four_hours_ago
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+                two_hours_ago
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+            );
+            let scanner_between = FsScanner::new(&root, opts_between, None).unwrap();
+            let output_between = scanner_between.scan().unwrap();
+            println!(
+                "'Between' scan done. Found {} entries.",
+                output_between.root.contents.len()
+            );
+
+            assert_eq!(
+                output_between.root.contents.len(),
+                2, // Expect both old.txt and middle.txt
+                "'Between' filter: Expected 2 entries"
+            );
+            // Check that both expected files are present and are File nodes
+            let names_between: Vec<_> = output_between
+                .root
+                .contents
+                .iter()
+                .map(|n| {
+                    assert!(
+                        matches!(n, FsNode::File(_)),
+                        "Expected File node, got {:?}",
+                        n
+                    );
+                    n.name()
+                })
+                .collect();
+            assert!(
+                names_between.contains(&"old.txt"),
+                "'Between' filter: Missing 'old.txt'"
+            );
+            assert!(
+                names_between.contains(&"middle.txt"),
+                "'Between' filter: Missing 'middle.txt'"
+            );
+
+            assert_eq!(
+                output_between.stats.total_entries_processed(),
+                2, // Correct processed count
+                "'Between' filter: Stats Processed"
+            );
+            assert_eq!(
+                output_between
+                    .stats
+                    .entries_skipped_date
+                    .load(Ordering::Relaxed),
+                1, // Only recent.txt should be skipped by date
+                "'Between' filter: Stats Skipped Date"
+            ); // recent.txt
+        }
+
+        #[test]
+        #[cfg(unix)] // Permissions filtering is Unix-specific in the code
+        fn filter_permissions() {
+            let (_temp_dir, root) = setup_test_directory(&[
+                ("readonly.txt", Some(b"ro")),
+                ("writable.txt", Some(b"rw")),
+                ("executable.sh", Some(b"exec")),
+            ])
+            .unwrap();
+
+            // Set permissions (use standard octal notation)
+            fs::set_permissions(root.join("readonly.txt"), fs::Permissions::from_mode(0o444))
+                .unwrap(); // Read-only for all
+            fs::set_permissions(root.join("writable.txt"), fs::Permissions::from_mode(0o666))
+                .unwrap(); // Read-write for all
+            fs::set_permissions(
+                root.join("executable.sh"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap(); // rwxr-xr-x
+
+            // --- Test Case 1: Filter for exact 0o666 ---
+            let mut opts_rw = default_opts();
+            opts_rw.permissions_filter = Some(0o666);
+
+            let scanner_rw = FsScanner::new(&root, opts_rw, None).unwrap();
+            let output_rw = scanner_rw.scan().unwrap();
+
+            assert_eq!(
+                output_rw.root.contents.len(),
+                1,
+                "Perm filter 0o666: Expected 1 entry"
+            );
+            if let Some(FsNode::File(node)) = output_rw.root.contents.first() {
+                // Use .first()
+                assert_eq!(
+                    node.name, "writable.txt",
+                    "Perm filter 0o666: Expected 'writable.txt'"
+                );
+            } else {
+                panic!(
+                    "Perm filter 0o666: Expected a File node, got {:?}",
+                    output_rw.root.contents.first()
+                );
+            }
+            assert_eq!(
+                output_rw.stats.total_entries_processed(),
+                1,
+                "Perm filter 0o666: Stats Processed"
+            );
+            assert_eq!(
+                output_rw
+                    .stats
+                    .entries_skipped_permission
+                    .load(Ordering::Relaxed),
+                2,
+                "Perm filter 0o666: Stats Skipped Perm"
+            ); // readonly, executable
+
+            // --- Test Case 2: Filter for exact 0o755 ---
+            let mut opts_exec = default_opts();
+            opts_exec.permissions_filter = Some(0o755);
+
+            let scanner_exec = FsScanner::new(&root, opts_exec, None).unwrap();
+            let output_exec = scanner_exec.scan().unwrap();
+
+            assert_eq!(
+                output_exec.root.contents.len(),
+                1,
+                "Perm filter 0o755: Expected 1 entry"
+            );
+            if let Some(FsNode::File(node)) = output_exec.root.contents.first() {
+                // Use .first()
+                assert_eq!(
+                    node.name, "executable.sh",
+                    "Perm filter 0o755: Expected 'executable.sh'"
+                );
+            } else {
+                panic!(
+                    "Perm filter 0o755: Expected a File node, got {:?}",
+                    output_exec.root.contents.first()
+                );
+            }
+            assert_eq!(
+                output_exec.stats.total_entries_processed(),
+                1,
+                "Perm filter 0o755: Stats Processed"
+            );
+            assert_eq!(
+                output_exec
+                    .stats
+                    .entries_skipped_permission
+                    .load(Ordering::Relaxed),
+                2,
+                "Perm filter 0o755: Stats Skipped Perm"
+            ); // readonly, writable
+
+            // --- Test Case 3: Filter for non-matching permissions ---
+            let mut opts_nomatch = default_opts();
+            opts_nomatch.permissions_filter = Some(0o777); // No file has these exact perms
+
+            let scanner_nomatch = FsScanner::new(&root, opts_nomatch, None).unwrap();
+            let output_nomatch = scanner_nomatch.scan().unwrap();
+
+            assert_eq!(
+                output_nomatch.root.contents.len(),
+                0,
+                "Perm filter 0o777: Expected 0 entries"
+            );
+            assert_eq!(
+                output_nomatch.stats.total_entries_processed(),
+                0,
+                "Perm filter 0o777: Stats Processed"
+            );
+            assert_eq!(
+                output_nomatch
+                    .stats
+                    .entries_skipped_permission
+                    .load(Ordering::Relaxed),
+                3,
+                "Perm filter 0o777: Stats Skipped Perm"
+            );
+        }
+    }
+
+    mod error_handling {
+        use super::*;
+        use test_log::test;
+
+        #[test]
+        fn scan_invalid_root_path() {
+            let non_existent_path = PathBuf::from("./surely_this_does_not_exist_42");
+            let opts = default_opts();
+            let result = FsScanner::new(&non_existent_path, opts, None);
+
+            assert!(result.is_err());
+            match result.err().unwrap() {
+                // Should fail on canonicalize
+                ScannerError::CanonicalizeError { path, .. } => {
+                    assert_eq!(path, non_existent_path);
+                }
+                e => panic!("Expected CanonicalizeError, got {:?}", e),
+            }
+        }
+
+        #[test]
+        fn scan_root_is_file() {
+            let (_temp_dir, root) =
+                setup_test_directory(&[("root_file.txt", Some(b"i am a file"))]).unwrap();
+            let file_path = root.join("root_file.txt");
+            let opts = default_opts();
+            let result = FsScanner::new(&file_path, opts, None); // Pass file path as root
+
+            assert!(result.is_err());
+            match result.err().unwrap() {
+                // Should fail on the is_dir() check after canonicalization
+                ScannerError::InvalidRoot(path) => {
+                    // The path in the error might be canonicalized
+                    assert_eq!(path, fs::canonicalize(&file_path).unwrap());
+                }
+                e => panic!("Expected InvalidRoot error, got {:?}", e),
+            }
+        }
+
+        #[test]
+        #[cfg(unix)] // Relies on setting restrictive permissions
+        fn scan_permission_denied_on_subdir() {
+            let (_temp_dir, root) = setup_test_directory(&[
+                ("accessible.txt", Some(b"ok")),
+                ("restricted_dir/", None),
+                ("restricted_dir/secret.txt", Some(b"hidden")),
+            ])
+            .unwrap();
+
+            let restricted_path = root.join("restricted_dir");
+
+            // Make the directory inaccessible (no read/execute)
+            fs::set_permissions(&restricted_path, fs::Permissions::from_mode(0o000)).unwrap();
+
+            let opts = default_opts();
+            let scanner = FsScanner::new(&root, opts, None).unwrap();
+            let output = scanner.scan().unwrap(); // Should proceed but skip entering the restricted dir
+
+            // Check that both the accessible file and the restricted directory node are present
+            assert_eq!(
+                output.root.contents.len(),
+                2,
+                "Expected accessible file and restricted dir node at root"
+            );
+
+            let mut found_accessible = false;
+            let mut found_restricted_empty_dir = false;
+
+            for node in &output.root.contents {
+                match node {
+                    FsNode::File(_) | FsNode::Binary(_) if node.name() == "accessible.txt" => {
+                        found_accessible = true;
+                    }
+                    FsNode::Directory(d) if d.name == "restricted_dir" => {
+                        assert!(
+                            d.contents.is_empty(),
+                            "Restricted directory node should have empty contents"
+                        );
+                        found_restricted_empty_dir = true;
+                    }
+                    _ => panic!("Unexpected node found in root: {:?}", node),
+                }
+            }
+
+            assert!(found_accessible, "Accessible file node not found");
+            assert!(
+                found_restricted_empty_dir,
+                "Restricted directory node not found or not empty"
+            );
+
+            // Check stats: two processed (file, dir node), one skipped (entering dir/reading file inside)
+            assert_eq!(
+                output.stats.total_entries_processed(),
+                2, // accessible.txt and restricted_dir node itself
+                "Stats: total_entries_processed"
+            );
+            // The skip happens in the *walker* when it tries to enter restricted_dir,
+            // or potentially when the processor tries to read secret.txt (less likely path).
+            assert_eq!(
+                output.stats.entries_skipped_error.load(Ordering::Relaxed),
+                1,
+                "Stats: entries_skipped_error should be 1 (for walker error on restricted_dir)"
+            );
+
+            // Cleanup: Restore permissions so the temp dir can be deleted cleanly
+            fs::set_permissions(&restricted_path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 }
