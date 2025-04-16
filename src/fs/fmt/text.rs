@@ -5,7 +5,7 @@ use chrono::{DateTime, Local};
 use std::fmt::Write;
 
 #[derive(Template)]
-#[template(path = "text-template.md", print = "all")]
+#[template(path = "text-template.md")]
 pub struct FsTextFmt<'a> {
     root: &'a nodes::FsDirectoryNode,
     opts: &'a opts::FsFmtOpts,

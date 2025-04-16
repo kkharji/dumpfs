@@ -15,7 +15,7 @@ pub fn main() -> Result<()> {
 
     reporter.set_message("Analyzing...");
 
-    let mut subject = Subject::new(SubjectOpts {
+    let subject = Subject::new(SubjectOpts {
         input,
         reporter: Some(reporter.clone()),
         // ..Default::default()
@@ -78,7 +78,7 @@ pub fn main() -> Result<()> {
 
     reporter.finish_and_clear();
 
-    subject.save_fs_node("/tmp/test-format.md", &output.root, FsFmtOpts::default())?;
+    subject.llmtext_save("/tmp/test-format.md", &output.root, FsFmtOpts::default())?;
 
     Ok(())
 }

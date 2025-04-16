@@ -1,3 +1,5 @@
+use tap::Pipe;
+
 use crate::ensure;
 use crate::error::Result;
 use crate::fs::{FsDirectoryNode, FsFmtOpts, FsScanOutput, FsScanner, FsScannerOpts};
@@ -35,7 +37,7 @@ impl Subject {
         }
     }
 
-    pub fn scan(&mut self, mut opts: FsScannerOpts) -> Result<FsScanOutput> {
+    pub fn scan(&self, mut opts: FsScannerOpts) -> Result<FsScanOutput> {
         opts.ignore_patterns
             .extend_from_slice(crate::fs::misc::common_extra_ignore());
 
@@ -45,7 +47,7 @@ impl Subject {
         Ok(output)
     }
 
-    pub fn write_fs_node<W: Write>(
+    pub fn llmtext_to<W: Write>(
         &self,
         writer: &mut W,
         node: &FsDirectoryNode,
@@ -54,12 +56,19 @@ impl Subject {
         crate::fs::fmt_write(writer, node, opts).map_err(Into::into)
     }
 
-    pub fn save_fs_node(
+    pub fn llmtext_save(
         &self,
         path: impl AsRef<Path>,
         node: &FsDirectoryNode,
         opts: FsFmtOpts,
     ) -> Result<()> {
+        let ext = opts.format.extension();
+        let path = path.as_ref().pipe(|p| {
+            p.extension()
+                .is_none()
+                .then(|| p.with_extension(ext))
+                .unwrap_or(p.into())
+        });
         crate::fs::fmt_save(path, node, opts).map_err(Into::into)
     }
 

@@ -10,6 +10,17 @@ pub enum FsWriteFormat {
     Json,
 }
 
+impl FsWriteFormat {
+    /// Returns the file extension for this format (without the dot).
+    pub fn extension(&self) -> &'static str {
+        match self {
+            FsWriteFormat::Md => "md",
+            FsWriteFormat::Xml => "xml",
+            FsWriteFormat::Json => "json",
+        }
+    }
+}
+
 /// Configuration options controlling formatter behavior.
 #[derive(Clone, Debug)]
 pub struct FsFmtOpts {
