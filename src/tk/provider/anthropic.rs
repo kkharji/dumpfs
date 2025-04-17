@@ -74,6 +74,7 @@ impl Provider for ClaudeProvider {
         Ok(token_response.input_tokens)
     }
 
+    #[allow(dead_code)]
     fn model_context_window(&self) -> usize {
         self.model.context_window()
     }

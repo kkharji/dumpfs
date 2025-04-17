@@ -12,5 +12,6 @@ pub trait Provider: Send + Sync {
     fn count_tokens(&self, text: &str) -> TokenizerResult<usize>;
 
     /// Get the context window size for this model
+    #[allow(dead_code)]
     fn model_context_window(&self) -> usize;
 }

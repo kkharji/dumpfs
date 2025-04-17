@@ -79,7 +79,11 @@ pub enum ScannerError {
     // Note: WalkerThreadJoinError is removed; crossbeam::scope handles join errors better.
     /// The walker thread panicked during execution.
     #[error("Walker thread panicked")]
-    WalkerThreadPanic, // Retained, can be triggered by scope error
+    WalkerThreadPanic,
+
+    /// Custom Formating error
+    #[error("Format: {0}")]
+    FmtScanError(#[from] crate::fs::FsFmtError),
 }
 
 /// Maps an `io::Error` related to metadata fetching to a `ScannerError::MetadataError`.

@@ -1,8 +1,6 @@
 //! Global error handling for dumpfs
+//!
 use std::io;
-
-use crate::tk::TokenizerError;
-
 /// Global error type for dumpfs operations
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
@@ -12,7 +10,7 @@ pub enum Error {
 
     // Tokenizer-related errors
     #[error("Tokenizer error: {0}")]
-    Tokenizer(#[from] TokenizerError),
+    Tokenizer(#[from] crate::tk::TokenizerError),
 
     /// File system errors
     #[error("IO error: {0}")]

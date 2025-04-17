@@ -1,5 +1,5 @@
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
-use dumpml::{FsScanner, FsScannerOpts};
+use dumpfs::fs::{FsScanner, FsScannerOpts};
 use std::{fs, io, path::PathBuf};
 
 fn setup_repo(name: &str, url: &str, use_shallow: bool) -> io::Result<PathBuf> {

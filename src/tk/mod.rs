@@ -32,6 +32,7 @@ pub trait TokenCounter: Send + Sync {
     fn count_tokens(&self, text: &str) -> TokenizerResult<TokenCount>;
 
     /// Get the context window size for this model
+    #[allow(dead_code)]
     fn model_context_window(&self) -> usize;
 }
 
@@ -87,6 +88,7 @@ impl CachingTokenizer {
     }
 
     /// Get cache statistics
+    #[allow(dead_code)]
     pub fn get_cache_stats(&self) -> CacheStats {
         if let Ok(cache) = self.cache.lock() {
             cache.get_stats()
@@ -130,6 +132,7 @@ impl TokenCounter for CachingTokenizer {
         })
     }
 
+    #[allow(dead_code)]
     fn model_context_window(&self) -> usize {
         self.model.context_window()
     }
@@ -140,7 +143,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::tokenizer::error::TokenizerResult;
+    use crate::tk::error::TokenizerResult;
     use std::env;
 
     // No unused mock types needed

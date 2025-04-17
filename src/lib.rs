@@ -1,12 +1,10 @@
-mod cache;
-mod error;
-mod fs;
-mod git;
-mod remote;
-mod subject;
-
-pub mod clipboard;
+pub mod cache;
+pub mod cli;
+pub mod error;
+pub mod fs;
+pub mod git;
+pub mod subject;
 pub mod tk;
+
 pub use error::*;
-pub use fs::{FsFmtOpts, FsScanOutput, FsScanner, FsScannerOpts, FsWriteFormat};
 pub use subject::{Subject, SubjectOpts};

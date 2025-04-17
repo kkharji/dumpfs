@@ -1,11 +1,7 @@
-use tap::Pipe;
-
 use crate::ensure;
 use crate::error::Result;
-use crate::fs::{FsDirectoryNode, FsFmtOpts, FsScanOutput, FsScanner, FsScannerOpts};
-use crate::git::Repo;
-use crate::remote::RemoteInfo;
-use std::fmt::Write;
+use crate::fs::{FsScanOutput, FsScanner, FsScannerOpts};
+use crate::git::{RemoteInfo, Repo};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Clone)]
@@ -47,31 +43,6 @@ impl Subject {
         Ok(output)
     }
 
-    pub fn llmtext_to<W: Write>(
-        &self,
-        writer: &mut W,
-        node: &FsDirectoryNode,
-        opts: FsFmtOpts,
-    ) -> Result<()> {
-        crate::fs::fmt_write(writer, node, opts).map_err(Into::into)
-    }
-
-    pub fn llmtext_save(
-        &self,
-        path: impl AsRef<Path>,
-        node: &FsDirectoryNode,
-        opts: FsFmtOpts,
-    ) -> Result<()> {
-        let ext = opts.format.extension();
-        let path = path.as_ref().pipe(|p| {
-            p.extension()
-                .is_none()
-                .then(|| p.with_extension(ext))
-                .unwrap_or(p.into())
-        });
-        crate::fs::fmt_save(path, node, opts).map_err(Into::into)
-    }
-
     /// Create a new Subject from an local path
     fn new_local(opts: SubjectOpts) -> Result<Self> {
         let path = PathBuf::from(&opts.input);
@@ -106,6 +77,28 @@ impl Subject {
             repo: Some(repo),
             reporter: opts.reporter,
         })
+    }
+}
+
+impl std::fmt::Display for Subject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "Subject info:")?;
+        writeln!(f, "  Root: {:?}", self.root)?;
+        writeln!(f, "  File: {:?}", self.file)?;
+
+        if let Some(remote) = self.remote.as_ref() {
+            writeln!(f, "  Remote URL: {}", remote.url)?;
+            writeln!(f, "  Owner: {}", remote.owner)?;
+            writeln!(f, "  Name: {}", remote.name)?;
+            writeln!(f, "  Branch: {:?}", remote.branch)?;
+            if let Some(tree) = remote.tree.as_ref() {
+                writeln!(f, "  Tree: {}", tree)?;
+            }
+            if let Some(blob) = remote.blob.as_ref() {
+                writeln!(f, "  Blob: {}", blob)?;
+            }
+        }
+        Ok(())
     }
 }
 

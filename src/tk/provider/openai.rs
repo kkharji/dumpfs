@@ -28,6 +28,7 @@ impl Provider for OpenAIProvider {
         Ok(tokens.len())
     }
 
+    #[allow(dead_code)]
     fn model_context_window(&self) -> usize {
         self.model.context_window()
     }

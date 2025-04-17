@@ -1,8 +1,8 @@
-use dumpml::*;
+use dumpfs::*;
 use indicatif::{ProgressBar, ProgressStyle};
 
 pub fn main() -> Result<()> {
-    let input = "/home/user/.cache/dumpml/mozilla/gecko-dev/";
+    let input = "/home/user/.cache/dumpfs/mozilla/gecko-dev/";
     let reporter = ProgressBar::new_spinner();
     reporter.set_style(
         ProgressStyle::default_spinner()
@@ -15,14 +15,13 @@ pub fn main() -> Result<()> {
         reporter: Some(reporter),
     })?;
 
-    let scan = subject.scan(FsScannerOpts {
+    let output = subject.scan(fs::FsScannerOpts {
         ..Default::default()
     })?;
 
-    subject.llmtext_save(
+    output.llmtext_save(
         "/tmp/gecko-dev",
-        &scan.root,
-        FsFmtOpts {
+        fs::FsFmtOpts {
             ..Default::default()
         },
     )?;

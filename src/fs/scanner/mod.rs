@@ -21,9 +21,11 @@ use std::thread;
 
 mod error;
 mod opts;
+mod output;
 mod stats;
 
 use crate::tk;
+pub use output::*;
 
 use super::nodes::*;
 use error::*;
@@ -31,12 +33,7 @@ use stats::*;
 
 pub use error::ScannerError;
 pub use opts::FsScannerOpts;
-
-#[derive(Debug)]
-pub struct FsScanOutput {
-    pub root: FsDirectoryNode,
-    pub stats: FsScanStats,
-}
+pub use stats::{FsScanReportFormat, FsScanReportOpts};
 
 #[derive(Debug)]
 pub struct FsScanner {
@@ -114,6 +111,7 @@ impl FsScanner {
         })
     }
 
+    #[allow(dead_code)]
     pub fn cancel_handle(&self) -> Arc<AtomicBool> {
         self.cancel_flag.clone()
     }
@@ -148,7 +146,7 @@ impl FsScanner {
         }
 
         // --- Setup Shared State ---
-        let stats = Arc::new(FsScanStats::new());
+        let stats = Arc::new(FsScanStats::default());
         // Use Mutex for collecting results; alternatives like concurrent collections exist but Mutex is simpler here.
         let results: Arc<Mutex<Vec<FsNode>>> = Arc::new(Mutex::new(Vec::new()));
         let opts = Arc::new(self.opts); // Clone opts into Arc for sharing
@@ -374,6 +372,7 @@ impl FsScanner {
         Ok(FsScanOutput {
             root: root_node,
             stats: final_stats,
+            duration, // Include duration in the output
         })
     }
 
@@ -2187,7 +2186,7 @@ mod tests {
                 }
                 _ => panic!(
                     "Expected FsFileNode, got {:?}",
-                    std::any::type_name_of_val(node)
+                    std::any::type_name_of_val(&node)
                 ),
             }
             assert_eq!(
@@ -2242,7 +2241,7 @@ mod tests {
                 }
                 _ => panic!(
                     "Expected FsFileNode, got {:?}",
-                    std::any::type_name_of_val(node)
+                    std::any::type_name_of_val(&node)
                 ),
             }
             assert_eq!(
@@ -2288,7 +2287,7 @@ mod tests {
                 }
                 _ => panic!(
                     "Expected FsBinaryNode due to null byte, got {:?}",
-                    std::any::type_name_of_val(node)
+                    std::any::type_name_of_val(&node)
                 ),
             }
             assert_eq!(
@@ -2332,7 +2331,7 @@ mod tests {
                 }
                 _ => panic!(
                     "Expected FsBinaryNode due to low ratio, got {:?}",
-                    std::any::type_name_of_val(node)
+                    std::any::type_name_of_val(&node)
                 ),
             }
             assert_eq!(
@@ -2494,7 +2493,7 @@ mod tests {
                 }
                 _ => panic!(
                     "Expected FsBinaryNode due to preemptive size classification in heuristic, got {:?}",
-                    std::any::type_name_of_val(node)
+                    std::any::type_name_of_val(&node)
                 ),
             }
             assert_eq!(
@@ -2537,7 +2536,7 @@ mod tests {
                 }
                 _ => panic!(
                     "Expected FsFileNode for empty file, got {:?}",
-                    std::any::type_name_of_val(node)
+                    std::any::type_name_of_val(&node)
                 ),
             }
             assert_eq!(
@@ -2657,7 +2656,7 @@ mod tests {
                 }
                 _ => panic!(
                     "Expected FsFileNode (content read failed) or FsBinaryNode (heuristic failed), got {:?}",
-                    std::any::type_name_of_val(node)
+                    std::any::type_name_of_val(&node)
                 ),
             }
             assert_eq!(

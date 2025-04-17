@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-static PREFIX: &str = "dumpml";
+static PREFIX: &str = "dumpfs";
 
 #[inline]
 pub const fn prefix() -> &'static str {
