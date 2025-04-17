@@ -1,0 +1,17 @@
+[package]
+edition = "2024"
+name = "dumpfs-ts"
+version = "0.1.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Default enable napi4 feature, see https://nodejs.org/api/n-api.html#node-api-version-matrix
+napi = { workspace = true, features = ["async"] }
+napi-derive = { workspace = true }
+dumpfs = { path = "../", features = ["napi"] }
+tokio = "1.44.2"
+
+[build-dependencies]
+napi-build = { workspace = true }

@@ -1,23 +1,12 @@
 //! Model definitions and metadata
 
 use clap::ValueEnum;
-use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use strum::{Display, EnumIter, EnumProperty, EnumString};
 
 /// Supported LLM models for tokenization
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    EnumIter,
-    Display,
-    ValueEnum,
-    Serialize,
-    Deserialize,
-    EnumProperty,
+    Debug, PartialEq, Eq, EnumIter, Display, ValueEnum, EnumProperty, Clone, Copy, EnumString,
 )]
 pub enum Model {
     #[strum(props(
