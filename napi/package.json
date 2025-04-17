@@ -1,6 +1,6 @@
 {
   "name": "@kkharji/dumpfs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "main": "index.js",
   "types": "index.d.ts",
   "napi": {
@@ -18,7 +18,7 @@
   "license": "MIT",
   "devDependencies": {
     "@napi-rs/cli": "^2.18.4",
-    "@types/node": "^20.10.6",
+    "@types/node": "^22.14.1",
     "ava": "^6.0.1"
   },
   "ava": {
@@ -29,7 +29,7 @@
   },
   "scripts": {
     "artifacts": "napi artifacts",
-    "build": "napi build --platform --release",
+    "build": "napi build --platform --release --strip",
     "build:debug": "napi build --platform",
     "prepublishOnly": "napi prepublish -t npm",
     "test": "ava",
@@ -37,9 +37,9 @@
     "version": "napi version"
   },
   "optionalDependencies": {
-    "@kkharji/dumpfs-darwin-arm64": "0.1.0",
-    "@kkharji/dumpfs-linux-arm64-gnu": "0.1.0",
-    "@kkharji/dumpfs-darwin-x64": "0.1.0",
-    "@kkharji/dumpfs-linux-x64-gnu": "0.1.0"
+    "@kkharji/dumpfs-darwin-arm64": "0.1.1",
+    "@kkharji/dumpfs-linux-arm64-gnu": "0.1.1",
+    "@kkharji/dumpfs-darwin-x64": "0.1.1",
+    "@kkharji/dumpfs-linux-x64-gnu": "0.1.1"
   }
 }

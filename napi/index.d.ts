@@ -89,5 +89,5 @@ export const enum LlmTextFormat {
 }
 export declare function scan(input: string, opts?: ScanOpts | undefined | null): Promise<DumpfsScanData>
 export declare class DumpfsScanData {
-  llmText(opts?: LlmTextOpts | undefined | null): Promise<String>
+  llmText(opts?: LlmTextOpts | undefined | null): Promise<string>
 }
