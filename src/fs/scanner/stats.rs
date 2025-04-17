@@ -25,12 +25,14 @@ pub struct FsScanStats {
     pub(super) walker_paths_sent: AtomicUsize, // Paths successfully sent by walker to channel
     // Detailed info (if needed later)
     pub(super) file_details: DashMap<PathBuf, FileDetail>, // Stores lines/chars per file if read
+    // Token count (if calculated)
+    pub(super) total_tokens: AtomicUsize,
 }
 
 impl FsScanStats {
     /// Creates a new, empty `ScanStats` instance.
     pub(crate) fn new() -> Self {
-        Default::default()
+        Self::default()
     }
 
     // --- Public Accessors ---
@@ -95,5 +97,9 @@ impl FsScanStats {
             + self.entries_skipped_error()
             + self.files_skipped_large_content() // Content size is a filter
             + self.files_skipped_read_error() // Treat read error as a skip reason
+    }
+    /// Total number of tokens counted (if requested).
+    pub fn total_tokens(&self) -> usize {
+        self.total_tokens.load(Ordering::Relaxed)
     }
 }

@@ -101,6 +101,7 @@ pub struct FsFileNode {
     pub content: Option<String>,
     pub lines: Option<usize>,
     pub chars: Option<usize>,
+    pub token_count: Option<usize>, // Added field for token count
 }
 
 impl FsFileNode {

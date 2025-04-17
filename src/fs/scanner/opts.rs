@@ -5,6 +5,8 @@
 
 use std::{path::PathBuf, time::SystemTime};
 
+use crate::tk::Model;
+
 /// Configuration options for the filesystem scanner.
 #[derive(Debug, Clone, clap::Args)]
 pub struct FsScannerOpts {
@@ -95,6 +97,10 @@ pub struct FsScannerOpts {
     /// Only include files modified before this Unix timestamp
     #[arg(long)]
     pub modified_before_timestamp: Option<u64>,
+
+    /// Count tokens using the specified model (requires content scanning)
+    #[arg(long, value_enum)]
+    pub model: Option<Model>, // Moved from Cli
 }
 
 impl Default for FsScannerOpts {
@@ -126,6 +132,8 @@ impl Default for FsScannerOpts {
             // CLI-only fields
             modified_after_timestamp: None,
             modified_before_timestamp: None,
+            // Tokenizer default
+            model: None, // Initialize model option
         }
     }
 }

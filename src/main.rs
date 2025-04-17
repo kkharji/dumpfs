@@ -1,5 +1,5 @@
 use clap::Parser;
-use dumpml::*;
+use dumpml::*; // Remove Model import here
 use indicatif::{ProgressBar, ProgressStyle};
 use std::path::PathBuf;
 
@@ -40,10 +40,7 @@ pub struct Cli {
 pub fn main() -> Result<()> {
     let mut cli = Cli::parse();
     cli.scanner_opts.post_process();
-    if cli.scanner_opts.skip_content {
-        cli.fmt_opts.omit_file_contents = true;
-    }
-    // Set up progress reporter if not disabled
+
     let reporter = if cli.no_progress {
         None
     } else {
@@ -83,7 +80,7 @@ pub fn main() -> Result<()> {
         }
     }
 
-    // Run the scan
+    let model = cli.scanner_opts.model;
     let output = subject.scan(cli.scanner_opts)?;
 
     if cli.verbose {
@@ -119,12 +116,22 @@ pub fn main() -> Result<()> {
         if details.len() > 10 {
             println!("... and {} more files with details.", details.len() - 10);
         }
+
+        if let Some(model_used) = model {
+            let token_count = output.stats.total_tokens();
+            // Only print if counting was attempted (model provided)
+            println!("\n--- Token Count ---");
+            println!("Model Used: {:?}", model_used); // Display the model from CLI opts
+            println!("Total Tokens: {}", token_count);
+            let cache_stats = tk::get_global_cache_stats(); // Example
+            println!(
+                "  Cache Hits: {}, Misses: {}",
+                cache_stats.hits, cache_stats.misses
+            );
+        }
     }
 
-    if let Some(r) = reporter {
-        r.finish_and_clear();
-    }
-
+    // --- Output Generation ---
     // Print to stdout
     let mut buf = String::new();
 
@@ -189,6 +196,7 @@ mod tests {
             fmt_opts: FsFmtOpts::default(),
             clip: false, // Default to no clipping for tests unless overridden
             stdout: false,
+            // model is now part of scanner_opts
         }
     }
 

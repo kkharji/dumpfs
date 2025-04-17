@@ -23,6 +23,8 @@ mod error;
 mod opts;
 mod stats;
 
+use crate::tk;
+
 use super::nodes::*;
 use error::*;
 use stats::*;
@@ -60,6 +62,7 @@ struct ProcessorWorkerArgs {
     cancel: Arc<AtomicBool>,
     progress: Option<ProgressBar>,
     critical_error: Arc<Mutex<Option<ScannerError>>>,
+    tokenizer: Option<Arc<Box<dyn tk::TokenCounter>>>,
 }
 
 impl FsScanner {
@@ -100,6 +103,7 @@ impl FsScanner {
         }
 
         debug!(path = %canonical_root.display(), "Validated root path");
+
         trace!(options = ?o, "Scanner configured");
 
         Ok(Self {
@@ -118,6 +122,24 @@ impl FsScanner {
     pub fn scan(self) -> Result<FsScanOutput, ScannerError> {
         info!("Starting scan...");
         let start_time = std::time::Instant::now();
+        let tokenizer: Option<Box<dyn tk::TokenCounter>> = if let Some(model) = self.opts.model {
+            if self.opts.skip_content {
+                warn!("Token counting requested (--model) but --skip-content is set.");
+            }
+            let project_dir_str = self.root.to_str().unwrap_or("."); // Fallback for cache path
+            match tk::create(model, project_dir_str) {
+                Ok(t) => {
+                    debug!(?model, "Tokenizer created successfully.");
+                    Some(t)
+                }
+                Err(e) => {
+                    error!(?model, error = %e, "Failed to create tokenizer. Token counting will be disabled.");
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         // --- Pre-Scan Checks ---
         if self.cancel_flag.load(Ordering::Relaxed) {
@@ -133,6 +155,7 @@ impl FsScanner {
         let root = Arc::new(self.root.clone()); // Clone root into Arc for sharing
         let cancel_flag = self.cancel_flag.clone(); // Move ownership of the Arc
         let progress = self.progress; // Move ownership of the Option<ProgressBar>
+        let tokenizer = tokenizer.map(Arc::new); // Wrap tokenizer in Arc for sharing
         // Stores critical errors that should halt the scan (e.g., channel errors, panics)
         let critical_error: Arc<Mutex<Option<ScannerError>>> = Arc::new(Mutex::new(None));
 
@@ -213,6 +236,7 @@ impl FsScanner {
                     Arc::clone(&cancel_flag),
                     progress.clone(), // Clone progress bar again
                     Arc::clone(&critical_error),
+                    tokenizer.clone(), // Clone Arc<tokenizer>
                 )
             });
 
@@ -542,6 +566,7 @@ impl FsScanner {
         cancel_flag: Arc<AtomicBool>,
         progress: Option<ProgressBar>,
         critical_error: Arc<Mutex<Option<ScannerError>>>,
+        tokenizer: Option<Arc<Box<dyn tk::TokenCounter>>>, // Receive tokenizer Arc
     ) -> Result<(), ScannerError> {
         // Errors primarily relate to scope setup or panic
         debug!("Processor scope starting...");
@@ -562,6 +587,7 @@ impl FsScanner {
                     cancel: Arc::clone(&cancel_flag),
                     progress: progress.clone(),
                     critical_error: Arc::clone(&critical_error),
+                    tokenizer: tokenizer.clone(), // Clone tokenizer Arc for worker
                 };
 
                 // Spawn a task within the Rayon scope
@@ -629,9 +655,14 @@ impl FsScanner {
                     let _enter = processing_span.enter();
 
                     // --- Process Path ---
-                    // Call the main processing logic function
-                    let process_result =
-                        Self::process_path_to_node(&abs_path, &args.opts, &args.stats, &args.root);
+                    // Call the main processing logic function, passing the tokenizer
+                    let process_result = Self::process_path_to_node(
+                        &abs_path,
+                        &args.opts,
+                        &args.stats,
+                        &args.root,
+                        args.tokenizer.as_deref().map(|v| &**v),
+                    );
 
                     // --- Update Progress (Crucial: AFTER processing attempt) ---
                     // Increment the main position counter of the progress bar for every item processed (or skipped/errored).
@@ -702,8 +733,9 @@ impl FsScanner {
     fn process_path_to_node(
         abs_path: &Path,
         opts: &FsScannerOpts,
-        stats: &FsScanStats, // Borrow Arc<ScanStats>
-        root: &Path,         // Borrow Arc<PathBuf> dereferenced
+        stats: &FsScanStats,
+        root: &Path,
+        tokenizer: Option<&dyn tk::TokenCounter>,
     ) -> Result<Option<FsNode>, ScannerError> {
         // Convert absolute path to relative path based on the scan root.
         // This can fail if abs_path doesn't start with root (shouldn't happen with ignore::Walk).
@@ -891,6 +923,7 @@ impl FsScanner {
                     let mut content: Option<String> = None;
                     let mut lines: Option<usize> = None;
                     let mut chars: Option<usize> = None;
+                    let mut token_count: Option<usize> = None; // Initialize token count
 
                     // Check if file is too large for content reading
                     let is_too_large = opts
@@ -929,6 +962,29 @@ impl FsScanner {
                                     );
                                     stats.total_lines.fetch_add(line_count, Ordering::Relaxed);
                                     stats.total_chars.fetch_add(char_count, Ordering::Relaxed);
+
+                                    // --- Count Tokens (if tokenizer available and content read) ---
+                                    if let (Some(tok), Some(cont)) = (tokenizer, &content) {
+                                        if !cont.is_empty() {
+                                            // Avoid counting tokens for empty strings
+                                            match tok.count_tokens(cont) {
+                                                Ok(count_result) => {
+                                                    token_count = Some(count_result.tokens);
+                                                    stats.total_tokens.fetch_add(
+                                                        count_result.tokens,
+                                                        Ordering::Relaxed,
+                                                    );
+                                                    trace!(path=%abs_path.display(), tokens=count_result.tokens, cached=?count_result.cached, "Tokens counted");
+                                                }
+                                                Err(e) => {
+                                                    warn!(path=%abs_path.display(), error=%e, "Failed to count tokens for file");
+                                                }
+                                            }
+                                        } else {
+                                            token_count = Some(0);
+                                            trace!(path=%abs_path.display(), "Token count is 0 for empty file");
+                                        }
+                                    }
                                 }
                                 Err(read_err) => {
                                     // Failed to read content (IO error, UTF8 error).
@@ -959,6 +1015,7 @@ impl FsScanner {
                         content,
                         lines,
                         chars,
+                        token_count, // Add token_count field
                     })
                 }
                 FsFileType::BinaryFile => {
@@ -1779,6 +1836,7 @@ mod tests {
                 content: Some(String::from_utf8_lossy(file_content).into_owned()),
                 chars: Some(file_content.len()),
                 lines: Some(1),
+                token_count: Some(0),
             });
             let root_meta_fs = fs::metadata(&root).unwrap();
             let expected_root_meta = FsMetadata {
@@ -1865,6 +1923,7 @@ mod tests {
                 content: Some("one".to_string()),
                 lines: Some(1),
                 chars: Some(3),
+                token_count: Some(0),
             });
 
             let file2_path = PathBuf::from("subdir/file2.bin");
@@ -1895,6 +1954,7 @@ mod tests {
                 content: Some("three\nlines".to_string()),
                 lines: Some(2),
                 chars: Some(11),
+                token_count: Some(0),
             });
 
             let nested_path = PathBuf::from("subdir/nested");
@@ -2018,6 +2078,7 @@ mod tests {
                 content: Some("one".into()),
                 chars: Some(3),
                 lines: Some(1),
+                token_count: Some(0),
                 metadata: FsMetadata {
                     size: 3,
                     modified: file1_meta_fs.modified().unwrap(),
@@ -2654,6 +2715,7 @@ mod tests {
                 content: None, // Content is skipped
                 lines: None,   // Lines not counted
                 chars: None,   // Chars not counted
+                token_count: Some(0),
             });
 
             let important_path = PathBuf::from("important.tmp");
@@ -2671,6 +2733,7 @@ mod tests {
                 content: None, // Content is skipped
                 lines: None,   // Lines not counted
                 chars: None,   // Chars not counted
+                token_count: Some(0),
             });
 
             let root_meta_fs = fs::metadata(&root).unwrap();
@@ -2738,6 +2801,7 @@ mod tests {
                 content: Some("vital".to_string()), // Expect content
                 lines: Some(1),                     // Expect lines
                 chars: Some(5),                     // Expect chars
+                token_count: Some(0),
             });
 
             let root_meta_fs = fs::metadata(&root).unwrap();
