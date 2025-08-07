@@ -158,6 +158,20 @@ static COMMON_IGNORES: LazyLock<Vec<String>> = LazyLock::new(|| {
         "*.tfvars",
         // Ansible
         "*.retry",
+        // Images
+        "*.jpg",
+        "*.jpeg",
+        "*.png",
+        "*.gif",
+        "*.bmp",
+        "*.svg",
+        "*.ico",
+        "*.tif",
+        "*.tiff",
+        "*.webp",
+        "*.avif",
+        "*.heic",
+        "*.heif",
     ]
     .into_iter()
     .map(String::from)
