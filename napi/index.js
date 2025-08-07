@@ -310,9 +310,8 @@ if (!nativeBinding) {
   throw new Error(`Failed to load native binding`)
 }
 
-const { Model, LlmTextFormat, DumpfsScanData, scan } = nativeBinding
+const { LlmTextFormat, DumpfsScanData, scan } = nativeBinding
 
-module.exports.Model = Model
 module.exports.LlmTextFormat = LlmTextFormat
 module.exports.DumpfsScanData = DumpfsScanData
 module.exports.scan = scan

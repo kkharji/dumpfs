@@ -2,9 +2,14 @@
 name = "dumpfs"
 version = "0.1.0"
 edition = "2024"
-description = "Dump Codebase for LLMs"
+description = "A tool for dumping codebase information for LLMs efficiently and effectively"
 authors = ["kkharji"]
 license = "MIT"
+repository = "https://github.com/kkharji/dumpfs"
+homepage = "https://github.com/kkharji/dumpfs"
+documentation = "https://docs.rs/dumpfs"
+keywords = ["cli", "llm", "codebase", "dump", "analysis"]
+categories = ["command-line-utilities", "development-tools"]
 
 [workspace]
 members = [".", "napi"]

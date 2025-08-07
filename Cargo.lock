@@ -711,10 +711,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "dumpfs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "061feb048957c59bdbb3dce0e8efb87902b4cdf3bd3771c6780751d04fe29794"
+dependencies = [
+ "askama",
+ "bytecount",
+ "chrono",
+ "clap",
+ "clap_complete",
+ "crossbeam",
+ "crossbeam-channel",
+ "dashmap",
+ "derive_builder",
+ "dirs 6.0.0",
+ "git2",
+ "ignore",
+ "indicatif",
+ "memchr",
+ "napi",
+ "napi-derive",
+ "num_cpus",
+ "once_cell",
+ "quick-xml",
+ "rayon",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "strum",
+ "tabled",
+ "tap",
+ "test-log",
+ "thiserror 2.0.12",
+ "tiktoken-rs",
+ "tokenizers",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "dumpfs-ts"
 version = "0.1.0"
 dependencies = [
- "dumpfs",
+ "dumpfs 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "napi",
  "napi-build",
  "napi-derive",

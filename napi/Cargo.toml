@@ -2,6 +2,14 @@
 edition = "2024"
 name = "dumpfs-ts"
 version = "0.1.0"
+description = "Node.js bindings for dumpfs - A tool for dumping codebase information for LLMs"
+authors = ["kkharji"]
+license = "MIT"
+repository = "https://github.com/kkharji/dumpfs"
+homepage = "https://github.com/kkharji/dumpfs"
+documentation = "https://docs.rs/dumpfs-ts"
+keywords = ["nodejs", "napi", "llm", "codebase", "typescript"]
+categories = ["api-bindings"]
 
 [lib]
 crate-type = ["cdylib"]
@@ -10,7 +18,7 @@ crate-type = ["cdylib"]
 # Default enable napi4 feature, see https://nodejs.org/api/n-api.html#node-api-version-matrix
 napi = { workspace = true, features = ["async"] }
 napi-derive = { workspace = true }
-dumpfs = { path = "../", features = ["napi"] }
+dumpfs = { version = "0.1.0", features = ["napi"] }
 tokio = "1.44.2"
 
 [build-dependencies]
