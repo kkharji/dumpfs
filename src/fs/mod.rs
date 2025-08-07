@@ -6,7 +6,7 @@ use std::{fmt::Write, path::Path};
 
 pub mod misc;
 pub use fmt::*;
-pub use nodes::FsDirectoryNode;
+pub use nodes::{FsDirectoryNode, FsNode};
 pub use scanner::*;
 
 pub fn fmt_write(

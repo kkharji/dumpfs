@@ -58,8 +58,40 @@ impl Generate {
         self.init_subject(reporter)?;
 
         let scan_output = self.run_scan()?;
+        // scan_output.root.contents.iter_mut().for_each(|node| {
+        //     let FsNode::File(file) = node else { return };
+        //     if file.path.extension() != Some("rs".as_ref()) {
+        //         return;
+        //     }
+        //     if let Some(content) = file.content.as_mut() {
+        //         // Remove test module from content
+        //         if let Some(start_pos) = content.find("#[cfg(test)]") {
+        //             if let Some(mod_pos) = content[start_pos..].find("mod tests") {
+        //                 let mod_start = start_pos + mod_pos;
+        //                 if let Some(open_brace) = content[mod_start..].find('{') {
+        //                     let open_brace_pos = mod_start + open_brace;
+        //                     let mut brace_count = 1;
+        //                     let mut end_pos = open_brace_pos + 1;
+        //
+        //                     while brace_count > 0 && end_pos < content.len() {
+        //                         if content.as_bytes()[end_pos] == b'{' {
+        //                             brace_count += 1;
+        //                         } else if content.as_bytes()[end_pos] == b'}' {
+        //                             brace_count -= 1;
+        //                         }
+        //                         end_pos += 1;
+        //                     }
+        //
+        //                     if brace_count == 0 {
+        //                         let test_module = &content[start_pos..end_pos];
+        //                         *content = content.replace(test_module, "");
+        //                     }
+        //                 }
+        //             }
+        //         }
+        //     }
+        // });
         self.print_report(&scan_output)?;
-
         self.generate_output_buffer(&scan_output)?;
 
         Ok(())
@@ -155,10 +187,11 @@ impl Generate {
 
         if let Some(ref path) = self.output.as_ref().map(|p| {
             let ext = self.fmt_opts.format.extension();
-            p.extension()
-                .is_none()
-                .then(|| p.with_extension(ext))
-                .unwrap_or_else(|| p.clone()) // Clone path if extension exists
+            if p.extension().is_none() {
+                p.with_extension(ext)
+            } else {
+                p.clone()
+            } // Clone path if extension exists
         }) {
             std::fs::write(path, buffer).map_err(Error::Io)?; // Wrap IO error
             if self.verbose {

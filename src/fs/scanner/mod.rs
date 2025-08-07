@@ -943,12 +943,31 @@ impl FsScanner {
                             content = Some(String::new());
                             lines = Some(0);
                             chars = Some(0);
+                            token_count = Some(0);
                             trace!(path=%abs_path.display(), "Processed zero-byte file as empty text content.");
                         } else {
                             // Use the content reading function (needs absolute path)
                             match Self::read_text_content_details(abs_path) {
-                                Ok((read_content, line_count, char_count)) => {
-                                    content = Some(read_content);
+                                Ok((mut read_content, mut line_count, mut char_count)) => {
+                                    // Made mutable
+                                    // --- Potentially remove inline test modules ---
+                                    if opts.ignore_inline_tests
+                                        && abs_path.extension().is_some_and(|ext| ext == "rs")
+                                        && !read_content.is_empty()
+                                    {
+                                        let modified_content =
+                                            Self::remove_rust_test_modules(&read_content);
+                                        if modified_content.len() != read_content.len() {
+                                            read_content = modified_content;
+                                            // Recalculate lines and chars for the modified content
+                                            char_count = read_content.chars().count();
+                                            line_count = read_content.lines().count();
+                                            trace!(path=%abs_path.display(), "Removed inline test modules, new lines: {}, new chars: {}", line_count, char_count);
+                                        }
+                                    }
+                                    // --- End of test module removal ---
+
+                                    content = Some(read_content); // Use potentially modified content
                                     lines = Some(line_count);
                                     chars = Some(char_count);
                                     // Store details in the stats map
@@ -1519,6 +1538,97 @@ impl FsScanner {
             metadata: current_metadata.clone(),   // Clone metadata
             contents,                             // Move the collected & sorted contents vec
         })
+    }
+
+    /// Removes rust `#[cfg(test)]` annotated modules from the given content.
+    /// This is a heuristic and might not cover all edge cases of Rust syntax,
+    /// especially with complex macros or conditional compilation within the test module.
+    fn remove_rust_test_modules(content: &str) -> String {
+        let mut new_content = String::new();
+        let lines: Vec<&str> = content.lines().collect();
+        let mut i = 0;
+        while i < lines.len() {
+            let line = lines[i];
+            let trimmed_line = line.trim();
+
+            if trimmed_line.starts_with("#[cfg(test)]") {
+                // Potential start of a test module. Look for 'mod <name> {'
+                let mut next_line_idx = i + 1;
+                let mut mod_block_start_line_idx: Option<usize> = None;
+
+                // Find the 'mod <name>' line, skipping comments and empty lines,
+                // then find the line where the module block (e.g. '{') starts.
+                while next_line_idx < lines.len() {
+                    let current_line_trimmed = lines[next_line_idx].trim();
+                    if current_line_trimmed.is_empty() || current_line_trimmed.starts_with("//") {
+                        next_line_idx += 1;
+                        continue;
+                    }
+                    if current_line_trimmed.starts_with("mod ") {
+                        // Found 'mod <name>'. Now check if this line or the next starts the block with '{'
+                        if current_line_trimmed.contains('{') {
+                            mod_block_start_line_idx = Some(next_line_idx);
+                        } else if next_line_idx + 1 < lines.len()
+                            && lines[next_line_idx + 1].trim().starts_with('{')
+                        {
+                            mod_block_start_line_idx = Some(next_line_idx + 1);
+                        }
+                        // If it's `mod foo;` or similar, mod_block_start_line_idx remains None, and we won't remove it.
+                    }
+                    break; // Found a significant line (mod or other code) or EOF
+                }
+
+                if let Some(block_start_idx) = mod_block_start_line_idx {
+                    // Found 'mod <name> {' or 'mod <name>\n{'.
+                    // Now count braces to find the end of this module.
+                    let mut brace_level = 0;
+                    let mut end_idx = block_start_idx; // Tracks the line index of the module's end.
+                    let mut first_brace_found_in_module = false;
+
+                    for k in block_start_idx..lines.len() {
+                        end_idx = k;
+                        for ch in lines[k].chars() {
+                            if ch == '{' {
+                                brace_level += 1;
+                                first_brace_found_in_module = true;
+                            } else if ch == '}' {
+                                brace_level -= 1;
+                            }
+                        }
+                        if first_brace_found_in_module && brace_level == 0 {
+                            // Found the matching closing brace for the module.
+                            break;
+                        }
+                    }
+
+                    if first_brace_found_in_module && brace_level == 0 {
+                        // Module block found and successfully parsed its extent.
+                        // Skip all lines from the original `#[cfg(test)]` line up to `end_idx`.
+                        i = end_idx + 1;
+                        continue; // Continue to the next line in the outer loop, effectively skipping the test module.
+                    }
+                    // If parsing failed (e.g., EOF before closing brace, or no '{' found where expected),
+                    // fall through to keep the `#[cfg(test)]` line and subsequent lines as they are.
+                }
+            }
+
+            // If not part of a test module to be skipped (or parsing the module failed), add the current line.
+            new_content.push_str(line);
+            new_content.push('\n');
+            i += 1;
+        }
+
+        // Adjust trailing newline to match original content:
+        // If original content was not empty and didn't end with a newline,
+        // but new_content (due to line-by-line push('\n')) does, remove the extra newline.
+        if !content.is_empty() && !content.ends_with('\n') && new_content.ends_with('\n') {
+            new_content.pop();
+        } else if content.is_empty() && new_content.ends_with('\n') {
+            // If original was empty, new_content might be just "\n". Clear it.
+            new_content.clear();
+        }
+
+        new_content
     }
 }
 

@@ -101,6 +101,8 @@ pub struct FsScannerOpts {
     /// Count tokens using the specified model (requires content scanning)
     #[arg(long, value_enum)]
     pub model: Option<Model>, // Moved from Cli
+    #[arg(long, value_enum)]
+    pub ignore_inline_tests: bool,
 }
 
 impl Default for FsScannerOpts {
@@ -134,6 +136,7 @@ impl Default for FsScannerOpts {
             modified_before_timestamp: None,
             // Tokenizer default
             model: None, // Initialize model option
+            ignore_inline_tests: true,
         }
     }
 }
